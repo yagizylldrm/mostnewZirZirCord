@@ -4,6 +4,7 @@ import { ChannelSidebar } from './ChannelSidebar';
 import { CallView } from './CallView';
 import { ChatView } from './ChatView';
 import { MiniCall } from './MiniCall';
+import { NotificationPrompt } from './NotificationPrompt';
 import { Home } from './Home';
 import { Lightbox } from './Lightbox';
 import { MemberList } from './MemberList';
@@ -54,6 +55,7 @@ export function Shell() {
         {!connected && (
           <div className="bg-warn px-3 py-1 text-center text-xs font-medium text-black">Reconnecting to ZirZirCord…</div>
         )}
+        <NotificationPrompt />
         <div className="flex h-12 items-center gap-2 border-b border-black/30 px-2 md:hidden">
           <IconButton label="Menu" onClick={() => ui.setState({ drawerOpen: true })}>
             <Menu size={20} />

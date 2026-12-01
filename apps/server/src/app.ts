@@ -12,6 +12,7 @@ import { HttpError, unauthorized } from './lib/errors';
 import { clearAccessCache } from './sessions/access';
 import { gifRoutes } from './gifs/routes';
 import { messageRoutes } from './messages/routes';
+import { pushRoutes } from './notify/routes';
 import { createRealtime } from './realtime/io';
 import { roleRoutes } from './sessions/roles';
 import { sessionRoutes } from './sessions/routes';
@@ -88,6 +89,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(channelRoutes);
   await app.register(messageRoutes);
   await app.register(gifRoutes);
+  await app.register(pushRoutes);
   await app.register(uploadRoutes);
   await app.register(stickerRoutes);
   await app.register(voiceWebhookRoutes);

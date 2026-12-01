@@ -18,6 +18,12 @@ export interface DesktopBridge {
   onPtt(cb: (pressed: boolean) => void): () => void;
   onDeepLink(cb: (code: string) => void): () => void;
   setBadge(count: number): void;
+  /** Native notifications (Tauri). Without it the web Notification API is used. */
+  notifications?: {
+    permission(): Promise<'granted' | 'denied' | 'default'>;
+    request(): Promise<boolean>;
+    show(title: string, body: string): void;
+  };
 }
 
 /** Minimal shape of `window.__TAURI__` (enabled via `withGlobalTauri`). */
@@ -55,6 +61,14 @@ function createTauriBridge(t: TauriGlobal): DesktopBridge {
     onPtt: (cb) => on<boolean>('ptt', cb),
     onDeepLink: (cb) => on<string>('deep-link', cb),
     setBadge: (count) => call('set_badge', { count: Math.max(0, Math.floor(count)) }),
+    notifications: {
+      permission: async () => {
+        const granted = await t.core.invoke('plugin:notification|is_permission_granted').catch(() => null);
+        return granted === true ? 'granted' : granted === false ? 'denied' : 'default';
+      },
+      request: async () => (await t.core.invoke('plugin:notification|request_permission').catch(() => 'denied')) === 'granted',
+      show: (title, body) => call('plugin:notification|notify', { options: { title, body } }),
+    },
   };
 }
 

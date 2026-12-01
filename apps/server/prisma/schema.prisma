@@ -88,6 +88,24 @@ model User {
   messages      Message[]
   stickers      Sticker[]
   reactions     Reaction[]
+  pushDevices   PushDevice[]
+}
+
+/// Where to send push notifications for one of a user's devices (browser Web Push or Android FCM).
+model PushDevice {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  /// Same device id hash as in the auth tokens: lets us skip devices that have the app open.
+  deviceHash String
+  /// 'web' (token = PushSubscription JSON) or 'android' (token = FCM registration token)
+  platform   String
+  token      String
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceHash, platform])
+  @@index([userId])
 }
 
 model RefreshToken {

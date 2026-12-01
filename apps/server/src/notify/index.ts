@@ -4,6 +4,7 @@ import { prisma } from '../lib/db';
 import { avatarUrl } from '../lib/serializers';
 import type { IO } from '../sessions/hub';
 import { rooms } from '../sessions/hub';
+import { fcmEnabled, pool, pushToDevices, webPushEnabled } from './push';
 
 export interface Recipient {
   userId: string;
@@ -79,9 +80,28 @@ export async function notificationRecipients(msg: MessageDTO, session: Session, 
   return out;
 }
 
-/** Sends each recipient's notification to their open apps (push for closed apps is added on top). */
+/**
+ * Sends each recipient's notification: to their open apps (which show it themselves), and as a
+ * push to every other device they registered. A device with the app open and showing
+ * notifications gets no push, so nothing arrives twice.
+ */
 export async function notifyNewMessage(io: IO, msg: MessageDTO, session: Session, channel: Channel) {
   const recipients = await notificationRecipients(msg, session, channel);
+  if (!recipients.length) return recipients;
   for (const r of recipients) io.to(rooms.user(r.userId)).emit('notify', r.notification);
+  if (!webPushEnabled() && !fcmEnabled()) return recipients;
+
+  const ids = recipients.map((r) => r.userId);
+  const [sockets, devices] = await Promise.all([
+    io.in(ids.map((id) => rooms.user(id))).fetchSockets(),
+    prisma.pushDevice.findMany({ where: { userId: { in: ids } } }),
+  ]);
+  if (!devices.length) return recipients;
+  // Devices that show the notification themselves right now.
+  const showing = new Set(sockets.filter((s) => s.data.notifyLocally).map((s) => `${s.data.userId}:${s.data.deviceHash}`));
+  await pool(recipients, 50, (r) => {
+    const targets = devices.filter((d) => d.userId === r.userId && !showing.has(`${d.userId}:${d.deviceHash}`));
+    return targets.length ? pushToDevices(targets, r.notification) : Promise.resolve();
+  });
   return recipients;
 }
