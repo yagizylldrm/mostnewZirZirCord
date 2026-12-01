@@ -43,6 +43,8 @@ enum AttachmentKind {
 enum NotifyLevel {
   ALL
   MENTIONS
+  /// Only direct @mentions (ignores @everyone)
+  USER_MENTIONS
   NONE
 }
 
@@ -209,6 +211,7 @@ model Channel {
   messages Message[]
   bans     ChannelBan[]
   mutes    ChannelMute[]
+  notify   ChannelNotify[]
 
   @@index([sessionId])
 }
@@ -222,6 +225,17 @@ model ChannelBan {
   channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@id([channelId, userId])
+}
+
+/// Per-user notification level for one channel (missing = use the session level).
+model ChannelNotify {
+  channelId String      @db.Uuid
+  userId    String      @db.Uuid
+  level     NotifyLevel
+  channel   Channel     @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@id([channelId, userId])
+  @@index([userId])
 }
 
 /// Per-user notification mute for one channel.

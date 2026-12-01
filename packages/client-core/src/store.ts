@@ -5,6 +5,7 @@ import type {
   ChannelDTO,
   MemberDTO,
   MessageDTO,
+  NotifyLevel,
   NotifySettings,
   RoleDTO,
   PresenceState,
@@ -83,6 +84,8 @@ export interface AppState {
   notify: Record<string, NotifySettings>;
   /** sessionId -> channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, Record<string, string | null>>;
+  /** sessionId -> channelId -> my notification level for that channel (missing = session level) */
+  channelNotify: Record<string, Record<string, NotifyLevel>>;
   stickers: StickerDTO[] | null;
 }
 
@@ -104,6 +107,7 @@ export const createAppStore = () =>
     unread: {},
     notify: {},
     channelMutes: {},
+    channelNotify: {},
     stickers: null,
   }));
 

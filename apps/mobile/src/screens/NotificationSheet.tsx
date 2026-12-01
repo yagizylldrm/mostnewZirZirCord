@@ -1,15 +1,11 @@
-import type { NotifyLevel } from '@zirzircord/shared';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO } from '@zirzircord/shared';
 import { isSessionMuted } from '@zirzircord/client-core';
 import { Pressable, Text, View } from 'react-native';
 import { Btn, Sheet } from '../components/ui';
 import { C, s } from '../theme';
 import { useApp, zz } from '../zz';
 
-const LEVELS: { value: NotifyLevel; title: string; desc: string }[] = [
-  { value: 'ALL', title: 'All messages', desc: 'Every new message.' },
-  { value: 'MENTIONS', title: 'Only @mentions', desc: 'When someone @mentions you or uses @everyone.' },
-  { value: 'NONE', title: 'Nothing', desc: 'Never. Unread badges still show.' },
-];
+const LEVELS = NOTIFY_LEVELS.map((value) => ({ value, ...NOTIFY_LEVEL_INFO[value] }));
 const MUTE_FOR: { label: string; minutes: number | null }[] = [
   { label: '15 minutes', minutes: 15 },
   { label: '1 hour', minutes: 60 },

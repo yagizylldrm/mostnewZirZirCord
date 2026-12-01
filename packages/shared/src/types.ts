@@ -186,6 +186,21 @@ export interface SessionSnapshot {
   notify: NotifySettings;
   /** channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, string | null>;
+  /** channelId -> my notification level for that channel (missing = use the session level) */
+  channelNotify: Record<string, NotifyLevel>;
+}
+
+/** A notification the server decided I should get (sent to my sockets, or as a push). */
+export interface NotificationDTO {
+  sessionId: string;
+  channelId: string;
+  messageId: string;
+  sessionName: string;
+  channelName: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  text: string;
+  isMention: boolean;
 }
 
 export interface NotifySettings {

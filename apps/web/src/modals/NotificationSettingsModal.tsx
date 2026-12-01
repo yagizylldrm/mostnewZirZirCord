@@ -1,4 +1,4 @@
-import type { NotifyLevel } from '@zirzircord/shared';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO } from '@zirzircord/shared';
 import { isSessionMuted } from '@zirzircord/client-core';
 import { BellOff } from 'lucide-react';
 import { useState } from 'react';
@@ -6,11 +6,7 @@ import { Button, Modal, cx } from '../components/ui';
 import { ensureNotificationPermission } from '../lib/notify';
 import { closeModal, useApp, zz } from '../lib/zz';
 
-const LEVELS: { value: NotifyLevel; title: string; desc: string }[] = [
-  { value: 'ALL', title: 'All messages', desc: 'Notify me for every new message.' },
-  { value: 'MENTIONS', title: 'Only @mentions', desc: 'Only when someone @mentions me or uses @everyone.' },
-  { value: 'NONE', title: 'Nothing', desc: 'Never notify me. Unread badges still show.' },
-];
+const LEVELS = NOTIFY_LEVELS.map((value) => ({ value, ...NOTIFY_LEVEL_INFO[value] }));
 
 const MUTE_FOR: { label: string; minutes: number | null }[] = [
   { label: '15 minutes', minutes: 15 },
@@ -87,7 +83,7 @@ export function NotificationSettingsModal({ sessionId }: { sessionId: string }) 
               </span>
             </button>
           ))}
-          <p className="text-xs text-faint">Tip: hover a channel and click the bell to mute just that channel.</p>
+          <p className="text-xs text-faint">Tip: hover a channel and click its bell to set a different level for just that channel, or mute it.</p>
         </section>
       </div>
     </Modal>

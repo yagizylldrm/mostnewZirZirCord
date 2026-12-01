@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useRef } from 'react';
 import { ActivityIndicator, Animated, Easing, Modal, Platform, Pressable, ScrollView, Switch, Text, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { C, colorFor, initials, s } from '../theme';
+import { useStore } from 'zustand';
+import { createStore } from 'zustand/vanilla';
 import { useApp, zz } from '../zz';
 
 export function Avatar({
@@ -174,5 +176,66 @@ export function SessionPicture({ session, size = 42 }: { session: { id: string; 
     <View style={{ width: size, height: size, borderRadius: radius, backgroundColor: colorFor(session.id), alignItems: 'center', justifyContent: 'center' }}>
       <Text style={{ color: 'white', fontWeight: '700', fontSize: size * 0.36 }}>{initials(session.name)}</Text>
     </View>
+  );
+}
+
+// ------------------------------------------------------------ action sheet
+
+/** One choice in an action sheet. */
+export interface SheetAction {
+  text: string;
+  onPress?: () => void;
+  destructive?: boolean;
+}
+
+interface SheetState {
+  title: string;
+  message?: string;
+  actions: SheetAction[];
+}
+
+const sheetStore = createStore<{ open: SheetState | null }>(() => ({ open: null }));
+
+/**
+ * A list of choices sliding up from the bottom. Use instead of Alert.alert when there can be
+ * more than three options: Android's alert dialog only shows three buttons.
+ */
+export function showActions(title: string, actions: SheetAction[], message?: string) {
+  sheetStore.setState({ open: { title, actions, message } });
+}
+
+/** Mount once at the root. */
+export function ActionSheetHost() {
+  const open = useStore(sheetStore, (st) => st.open);
+  const insets = useSafeAreaInsets();
+  const close = () => sheetStore.setState({ open: null });
+  return (
+    <Modal visible={!!open} transparent animationType="slide" onRequestClose={close}>
+      <Pressable style={{ flex: 1, backgroundColor: '#0008' }} onPress={close} accessibilityLabel="Close" />
+      {open && (
+        <View style={{ backgroundColor: C.elev, borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingTop: 14, paddingBottom: insets.bottom + 10, paddingHorizontal: 12 }}>
+          <Text style={[s.h2, { paddingHorizontal: 8 }]}>{open.title}</Text>
+          {open.message ? <Text style={[s.muted, { paddingHorizontal: 8, marginTop: 4 }]}>{open.message}</Text> : null}
+          <ScrollView style={{ maxHeight: 420, marginTop: 8 }}>
+            {open.actions.map((a, i) => (
+              <Pressable
+                key={i}
+                accessibilityRole="button"
+                onPress={() => {
+                  close();
+                  a.onPress?.();
+                }}
+                style={({ pressed }) => ({ paddingVertical: 14, paddingHorizontal: 8, borderRadius: 10, backgroundColor: pressed ? C.field : 'transparent' })}
+              >
+                <Text style={{ color: a.destructive ? C.danger : C.fg, fontSize: 16 }}>{a.text}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <Pressable onPress={close} style={{ marginTop: 6, paddingVertical: 14, alignItems: 'center', borderRadius: 10, backgroundColor: C.field }}>
+            <Text style={{ color: C.fg, fontWeight: '600', fontSize: 16 }}>Cancel</Text>
+          </Pressable>
+        </View>
+      )}
+    </Modal>
   );
 }

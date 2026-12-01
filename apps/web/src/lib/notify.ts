@@ -9,6 +9,12 @@ export async function ensureNotificationPermission() {
   return (await Notification.requestPermission()) === 'granted';
 }
 
+/** Shows the chat a notification is about. */
+export function openNotification(sessionId: string, channelId: string) {
+  ui.setState((u) => ({ callView: { ...u.callView, [sessionId]: false } }));
+  void zz.attempt(() => zz.openFromNotification(sessionId, channelId));
+}
+
 /** Called by the client for every message that should notify. */
 export function showNotification(n: IncomingNotification) {
   const hidden = document.visibilityState !== 'visible' || !document.hasFocus();
@@ -21,9 +27,7 @@ export function showNotification(n: IncomingNotification) {
     });
     note.onclick = () => {
       window.focus();
-      zz.setActiveSession(n.sessionId);
-      zz.setActiveChannel(n.sessionId, n.channelId);
-      ui.setState((u) => ({ callView: { ...u.callView, [n.sessionId]: false } }));
+      openNotification(n.sessionId, n.channelId);
       note.close();
     };
   } else if (!hidden) {

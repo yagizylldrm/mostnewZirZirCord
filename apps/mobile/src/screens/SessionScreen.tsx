@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { AudioSession, VideoView } from '@livekit/react-native';
 import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, listedMembers, memberName, mentionsToText, sessionUnread, mediaLabel, myActor, actorOf, memberColor } from '@zirzircord/client-core';
-import { QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, type MessageDTO } from '@zirzircord/shared';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, type MessageDTO } from '@zirzircord/shared';
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentRef, useEffect, useMemo, useState, useRef } from 'react';
 import { AppState as RNAppState } from 'react-native';
@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentView } from '../components/Attachments';
 import { Composer } from '../components/Composer';
 import { FormattedText } from '../components/FormattedText';
-import { Avatar, Banner, Btn, RoleBadge, RoundBtn, Sheet } from '../components/ui';
+import { Avatar, Banner, Btn, RoleBadge, RoundBtn, Sheet, showActions, type SheetAction } from '../components/ui';
 import { C, s } from '../theme';
 import { call, useApp, useCall, zz } from '../zz';
 import { NotificationSheet } from './NotificationSheet';
@@ -142,10 +142,7 @@ function ChatTab({ sessionId }: { sessionId: string }) {
           <Pressable
             key={c.id}
             onPress={() => zz.setActiveChannel(sessionId, c.id)}
-            onLongPress={() => {
-              const muted = mutedKey.split(',').includes(c.id);
-              zz.attempt(() => zz.setChannelMute(sessionId, c.id, muted ? 'unmute' : null)).then(() => zz.notify(muted ? `#${c.name} unmuted` : `#${c.name} muted`, 'success'));
-            }}
+            onLongPress={() => channelNotifyMenu(sessionId, c.id, c.name, mutedKey.split(',').includes(c.id))}
             style={[s.row, { gap: 6, backgroundColor: c.id === channel?.id ? C.field : C.side, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6, opacity: mutedKey.split(',').includes(c.id) ? 0.5 : 1 }]}
           >
             <Text style={{ color: c.id === channel?.id || (unread[c.id]?.count && !sessionMuted) ? C.fg : C.muted, fontWeight: '600' }}>
@@ -174,6 +171,23 @@ function ChatTab({ sessionId }: { sessionId: string }) {
       <NewChannelSheet sessionId={sessionId} type="TEXT" visible={newChannel} onClose={() => setNewChannel(false)} />
     </View>
   );
+}
+
+/** Long-press a channel: its own notification level (or the session default), or mute it. */
+function channelNotifyMenu(sessionId: string, channelId: string, name: string, muted: boolean) {
+  const st = zz.state;
+  const current = st.channelNotify[sessionId]?.[channelId] ?? null;
+  const sessionLevel = st.notify[sessionId]?.level ?? 'ALL';
+  const mark = (lvl: NotifyLevel | null) => (current === lvl ? ' ✓' : '');
+  showActions(`#${name} notifications`, [
+    { text: `Session default (${NOTIFY_LEVEL_INFO[sessionLevel].title})${mark(null)}`, onPress: () => void zz.attempt(() => zz.setChannelNotify(sessionId, channelId, null)) },
+    ...NOTIFY_LEVELS.map((lvl) => ({ text: `${NOTIFY_LEVEL_INFO[lvl].title}${mark(lvl)}`, onPress: () => void zz.attempt(() => zz.setChannelNotify(sessionId, channelId, lvl)) })),
+    {
+      text: muted ? 'Unmute channel' : 'Mute channel',
+      onPress: () =>
+        void zz.attempt(() => zz.setChannelMute(sessionId, channelId, muted ? 'unmute' : null)).then(() => zz.notify(muted ? `#${name} unmuted` : `#${name} muted`, 'success')),
+    },
+  ]);
 }
 
 function Messages({ sessionId, channelId, onReply }: { sessionId: string; channelId: string; onReply: (m: MessageDTO) => void }) {
@@ -598,7 +612,7 @@ function participantMenu(sessionId: string, userId: string, channelId: string) {
   const target = view?.members[userId];
   const volume = call.getUserVolume(userId);
   const pct = (v: number) => `${Math.round(v * 100)}%${Math.abs(volume - v) < 0.01 ? ' ✓' : ''}`;
-  const buttons: { text: string; style?: 'destructive' | 'cancel'; onPress?: () => void }[] = [
+  const buttons: SheetAction[] = [
     { text: volume > 0 ? 'Mute for me' : 'Unmute for me', onPress: () => call.setUserVolume(userId, volume > 0 ? 0 : 1) },
     { text: `Volume ${pct(0.5)}`, onPress: () => call.setUserVolume(userId, 0.5) },
     { text: `Volume ${pct(1)}`, onPress: () => call.setUserVolume(userId, 1) },
@@ -607,10 +621,9 @@ function participantMenu(sessionId: string, userId: string, channelId: string) {
   if (view && canModerate(myActor(view, zz.state.me?.id), actorOf(view, userId)) && can(myActor(view, zz.state.me?.id), 'voice.serverMute')) {
     const muted = !!target?.serverMuted;
     buttons.push({ text: muted ? 'Remove server mute' : 'Server mute (in this session)', onPress: () => zz.attempt(() => zz.api.serverMute(sessionId, userId, !muted)) });
-    buttons.push({ text: 'Disconnect from channel', style: 'destructive', onPress: () => zz.attempt(() => zz.api.channelKick(channelId, userId)) });
+    buttons.push({ text: 'Disconnect from channel', destructive: true, onPress: () => zz.attempt(() => zz.api.channelKick(channelId, userId)) });
   }
-  buttons.push({ text: 'Cancel', style: 'cancel' });
-  Alert.alert(memberName(view, userId), undefined, buttons);
+  showActions(memberName(view, userId), buttons);
 }
 
 function LiveBadge() {
@@ -759,8 +772,9 @@ function MembersTab({ sessionId }: { sessionId: string }) {
                   variant="secondary"
                   title="Time out…"
                   onPress={() =>
-                    Alert.alert('Time out', `${memberName(view, sel.user.id)} can read but not write or react.`, [
-                      ...(
+                    showActions(
+                      'Time out',
+                      (
                         [
                           ['10 minutes', 10],
                           ['1 hour', 60],
@@ -768,8 +782,8 @@ function MembersTab({ sessionId }: { sessionId: string }) {
                           ['1 week', 10080],
                         ] as const
                       ).map(([label, minutes]) => ({ text: label, onPress: act(() => zz.api.timeoutMember(sessionId, sel.user.id, minutes), `Timed out for ${label}`) })),
-                      { text: 'Cancel', style: 'cancel' as const },
-                    ])
+                      `${memberName(view, sel.user.id)} can read but not write or react.`,
+                    )
                   }
                 />
               ))}

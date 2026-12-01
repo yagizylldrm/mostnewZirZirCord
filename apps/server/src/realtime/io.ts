@@ -48,6 +48,7 @@ export function createRealtime(httpServer: HttpServer) {
       socket.data.userId = ctx.userId;
       socket.data.deviceHash = ctx.deviceHash;
       socket.data.sessions = new Set();
+      socket.data.notifyLocally = true;
       next();
     } catch {
       next(new Error('unauthorized'));
@@ -117,6 +118,9 @@ export function createRealtime(httpServer: HttpServer) {
       }
     });
 
+    socket.on('client:state', (p) => {
+      if (p && typeof p.notifyLocally === 'boolean') socket.data.notifyLocally = p.notifyLocally;
+    });
     socket.on('typing', (channelId) => {
       if (typeof channelId !== 'string' || !allow()) return;
       const now = Date.now();

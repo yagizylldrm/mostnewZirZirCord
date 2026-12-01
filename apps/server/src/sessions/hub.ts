@@ -20,6 +20,8 @@ export interface SocketData {
   deviceHash: string;
   /** Sessions this socket has entered. */
   sessions: Set<string>;
+  /** This socket's app shows notifications itself (mobile apps report false in the background). */
+  notifyLocally: boolean;
 }
 export type IO = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
@@ -167,11 +169,12 @@ export class SessionHub {
       });
 
       // Join socket rooms: session + every text/voice channel the user isn't banned from.
-      const [channels, bans, members, mutes] = await Promise.all([
+      const [channels, bans, members, mutes, channelNotify] = await Promise.all([
         prisma.channel.findMany({ where: { sessionId }, orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] }),
         prisma.channelBan.findMany({ where: { userId, channel: { sessionId } }, select: { channelId: true } }),
         prisma.sessionMember.findMany({ where: { sessionId }, include: memberInclude }),
         prisma.channelMute.findMany({ where: { userId, channel: { sessionId } } }),
+        prisma.channelNotify.findMany({ where: { userId, channel: { sessionId } } }),
       ]);
       const banned = new Set(bans.map((b) => b.channelId));
       const visible = channels.filter((c) => !banned.has(c.id));
@@ -198,6 +201,7 @@ export class SessionHub {
         screens: await this.getScreenState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
         notify: { level: member.notifyLevel, mutedUntil: member.mutedUntil?.toISOString() ?? null },
         channelMutes: Object.fromEntries(mutes.map((m) => [m.channelId, m.mutedUntil?.toISOString() ?? null])),
+        channelNotify: Object.fromEntries(channelNotify.map((c) => [c.channelId, c.level])),
       };
     });
   }

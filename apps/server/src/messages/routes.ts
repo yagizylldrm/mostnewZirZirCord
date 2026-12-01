@@ -6,6 +6,7 @@ import { prisma } from '../lib/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { toMessageDTO, toReactionDTOs } from '../lib/serializers';
 import { getGif } from '../lib/giphy';
+import { notifyNewMessage } from '../notify';
 import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spam';
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
@@ -149,6 +150,7 @@ export async function messageRoutes(app: FastifyInstance) {
     }
     const dto = { ...(await toMessageDTO({ ...msg, attachments })), nonce: body.nonce };
     app.io.to(rooms.channel(id)).emit('message:new', dto);
+    void notifyNewMessage(app.io, dto, session, channel).catch((err) => req.log.warn({ err }, 'notify failed'));
     // Keeps set sessions awake (at most one write per hour per session).
     void prisma.session
       .updateMany({ where: { id: session.id, lastActiveAt: { lt: new Date(Date.now() - ACTIVITY_BUMP_MS) } }, data: { lastActiveAt: new Date() } })

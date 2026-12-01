@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { banSchema, can, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
+import { banSchema, can, channelNotifySchema, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
 import type { Actor, VoiceTokenResponse } from '@zirzircord/shared';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -55,6 +55,21 @@ export async function channelRoutes(app: FastifyInstance) {
     app.io.in(rooms.session(id)).socketsJoin(rooms.channel(channel.id));
     app.io.to(rooms.session(id)).emit('channel:upsert', toChannelDTO(channel));
     return { channel: toChannelDTO(channel) };
+  });
+
+  /** My notification level for one channel (null = follow the session setting). */
+  app.put('/channels/:id/notify', auth, async (req) => {
+    const { id } = cid.parse(req.params);
+    const { level } = channelNotifySchema.parse(req.body);
+    await requireChannelAccess(id, req.auth.userId);
+    if (level === null) await prisma.channelNotify.deleteMany({ where: { channelId: id, userId: req.auth.userId } });
+    else
+      await prisma.channelNotify.upsert({
+        where: { channelId_userId: { channelId: id, userId: req.auth.userId } },
+        create: { channelId: id, userId: req.auth.userId, level },
+        update: { level },
+      });
+    return { level };
   });
 
   app.patch('/channels/:id', auth, async (req) => {

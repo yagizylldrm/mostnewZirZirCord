@@ -88,6 +88,7 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
     await deletePrefix(`${prefix}/${userId}/`).catch(() => {});
   }
   await prisma.channelMute.deleteMany({ where: { userId } });
+  await prisma.channelNotify.deleteMany({ where: { userId } });
 
   // 4. The account itself. Cascades tokens, memberships, stickers; messages keep a null author.
   //    Session/channel bans are kept on purpose: their device hashes still block evasion.

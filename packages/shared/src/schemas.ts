@@ -72,6 +72,9 @@ export const channelMuteSchema = z.object({
   mutedUntil: z.iso.datetime().nullable(),
 });
 
+/** Per-channel notification level; null = follow the session setting. */
+export const channelNotifySchema = z.object({ level: z.enum(NOTIFY_LEVELS).nullable() });
+
 export const serverMuteSchema = z.object({ muted: z.boolean() });
 
 export const createSessionSchema = z.object({

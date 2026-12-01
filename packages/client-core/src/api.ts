@@ -8,6 +8,7 @@ import type {
   GifPage,
   MemberDTO,
   MessageDTO,
+  NotifyLevel,
   NotifySettings,
   NotifySettingsInput,
   PublicUser,
@@ -291,6 +292,10 @@ export class ApiClient {
   // ------------------------------------------------------- notifications
   async setSessionNotify(sessionId: string, input: NotifySettingsInput) {
     return (await this.request<{ notify: NotifySettings }>('PATCH', `/sessions/${sessionId}/notifications`, input)).notify;
+  }
+  /** null = follow the session level. */
+  setChannelNotify(channelId: string, level: NotifyLevel | null) {
+    return this.request('PUT', `/channels/${channelId}/notify`, { level });
   }
   muteChannel(channelId: string, mutedUntil: string | null) {
     return this.request('PUT', `/channels/${channelId}/mute`, { mutedUntil });

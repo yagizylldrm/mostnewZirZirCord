@@ -3,7 +3,7 @@ import * as Linking from 'expo-linking';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { Toasts } from './src/components/ui';
+import { ActionSheetHost, Toasts } from './src/components/ui';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SessionScreen } from './src/screens/SessionScreen';
@@ -56,6 +56,7 @@ export default function App() {
           <>
             <Root />
             <Toasts />
+            <ActionSheetHost />
           </>
         ) : (
           <Loading />
