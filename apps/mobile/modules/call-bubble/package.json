@@ -1,0 +1,7 @@
+{
+  "name": "call-bubble",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android call bubble over other apps + foreground service that keeps calls alive in the background",
+  "main": "index.ts"
+}
