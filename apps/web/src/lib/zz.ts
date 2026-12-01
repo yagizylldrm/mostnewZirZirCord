@@ -87,7 +87,16 @@ export interface UiState {
 export const ui = createStore<UiState>(() => ({
   modal: null,
   callView: {},
-  membersOpen: typeof window !== 'undefined' ? window.innerWidth >= 1100 : true,
+  // Remembered on wide screens; narrow ones always start closed (the list is an overlay there).
+  membersOpen: (() => {
+    if (typeof window === 'undefined') return true;
+    if (window.innerWidth < 1024) return false;
+    try {
+      const saved = localStorage.getItem('zz.membersOpen');
+      if (saved !== null) return saved === '1';
+    } catch {}
+    return window.innerWidth >= 1100;
+  })(),
   drawerOpen: false,
   profile: null,
   lightbox: null,
@@ -113,3 +122,11 @@ export function useUi<T>(sel: (s: UiState) => T): T {
 }
 export const openModal = (modal: Modal) => ui.setState({ modal });
 export const closeModal = () => ui.setState({ modal: null });
+
+// Remember the member list choice on wide screens (narrow screens close it automatically).
+ui.subscribe((s, prev) => {
+  if (s.membersOpen === prev.membersOpen || typeof window === 'undefined' || window.innerWidth < 1024) return;
+  try {
+    localStorage.setItem('zz.membersOpen', s.membersOpen ? '1' : '0');
+  } catch {}
+});

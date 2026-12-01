@@ -1,6 +1,8 @@
-import { can, canModerate, SCREEN_PRESETS, type ScreenPreset } from '@zirzircord/shared';
+import { SCREEN_PRESETS, type ScreenPreset } from '@zirzircord/shared';
 import { type CallParticipant, MAX_USER_VOLUME } from '@zirzircord/client-core';
 import {
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Expand,
   Headphones,
@@ -13,6 +15,7 @@ import {
   MonitorUp,
   PhoneOff,
   Shrink,
+  Users,
   Video,
   VideoOff,
   Volume2,
@@ -20,8 +23,9 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { call, ui, useApp, useCall, useUi, zz } from '../lib/zz';
+import { call, ui, useApp, useCall, useUi } from '../lib/zz';
 import { Avatar, cx } from './ui';
+import { ParticipantMenu } from './ParticipantMenu';
 import { VideoEl } from './VideoEl';
 
 const qualityColor = {
@@ -37,7 +41,6 @@ function Tile({ p, sessionId, big, onFocus }: { p: CallParticipant; sessionId: s
   const member = view?.members[p.id];
   const [menu, setMenu] = useState(false);
   const channelId = useCall((c) => c.channelId)!;
-  const canMod = !p.isLocal && canModerate(view?.myRole, member?.role) && can(view?.myRole, 'voice.serverMute');
   const name = member?.nickname || member?.user.displayName || p.name;
 
   return (
@@ -72,58 +75,9 @@ function Tile({ p, sessionId, big, onFocus }: { p: CallParticipant; sessionId: s
       )}
       {menu && !p.isLocal && (
         <>
-          <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
-          <div className="absolute top-10 right-2 z-20 w-56 space-y-2 rounded-lg bg-elev p-3 text-sm shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <button className="flex w-full items-center justify-between rounded px-2 py-1.5 hover:bg-hover" onClick={() => call.setUserMuted(p.id, !p.userMuted)}>
-              {p.userMuted ? 'Unmute for me' : 'Mute for me'}
-              {p.userMuted ? <VolumeX size={14} className="text-danger" /> : <Volume2 size={14} />}
-            </button>
-            <label className="block text-xs text-muted">
-              User volume · {Math.round(p.volume * 100)}%
-              <input
-                type="range"
-                min={0}
-                max={MAX_USER_VOLUME}
-                step={0.05}
-                value={p.volume}
-                onChange={(e) => call.setUserVolume(p.id, Number(e.target.value))}
-                className="mt-1 w-full accent-brand"
-              />
-            </label>
-            {p.screenHasAudio && (
-              <label className="block text-xs text-muted">
-                Stream volume · {Math.round((p.screenAudioMuted ? 0 : p.screenVolume) * 100)}%
-                <input
-                  type="range"
-                  min={0}
-                  max={MAX_USER_VOLUME}
-                  step={0.05}
-                  value={p.screenAudioMuted ? 0 : p.screenVolume}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    call.setScreenVolume(p.id, v);
-                    if (p.screenAudioMuted && v > 0) call.setScreenAudioMuted(p.id, false);
-                  }}
-                  className="mt-1 w-full accent-brand"
-                />
-              </label>
-            )}
-            {canMod && (
-              <div className="space-y-1 border-t border-line pt-2">
-                <button
-                  className="w-full rounded px-2 py-1.5 text-left hover:bg-hover"
-                  onClick={() => (setMenu(false), zz.attempt(() => zz.api.serverMute(sessionId, p.id, !member?.serverMuted)))}
-                >
-                  {member?.serverMuted ? 'Remove server mute' : 'Server mute (in this session)'}
-                </button>
-                <button
-                  className="w-full rounded px-2 py-1.5 text-left text-danger hover:bg-danger hover:text-white"
-                  onClick={() => (setMenu(false), zz.attempt(() => zz.api.channelKick(channelId, p.id)))}
-                >
-                  Disconnect from channel
-                </button>
-              </div>
-            )}
+          <div className="fixed inset-0 z-10" onClick={(e) => (e.stopPropagation(), setMenu(false))} />
+          <div className="absolute top-10 right-2 z-20">
+            <ParticipantMenu sessionId={sessionId} userId={p.id} channelId={channelId} onDone={() => setMenu(false)} />
           </div>
         </>
       )}
@@ -221,6 +175,7 @@ function Stage({
   full,
   onFullscreen,
   onUnfocus,
+  nav,
 }: {
   p: CallParticipant;
   source: StreamSource;
@@ -228,6 +183,8 @@ function Stage({
   full: boolean;
   onFullscreen: () => void;
   onUnfocus?: () => void;
+  /** Step through every camera and screen share (shown when there is more than one). */
+  nav?: { index: number; total: number; onPrev: () => void; onNext: () => void };
 }) {
   const view = useApp((s) => s.sessions[sessionId]);
   const member = view?.members[p.id];
@@ -249,7 +206,32 @@ function Stage({
             <Video size={14} className="text-ok" /> {p.isLocal ? 'Your camera' : `${name}'s camera`}
           </>
         )}
+        {nav && nav.total > 1 && (
+          <span className="ml-1 text-xs text-white/70 tabular-nums">
+            {nav.index + 1} / {nav.total}
+          </span>
+        )}
       </div>
+      {nav && nav.total > 1 && (
+        <>
+          <button
+            onClick={nav.onPrev}
+            className="absolute top-1/2 left-2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 opacity-0 transition group-hover:opacity-100 hover:bg-black/80 focus-visible:opacity-100 max-md:opacity-100"
+            aria-label="Previous stream"
+            title="Previous (←)"
+          >
+            <ChevronLeft size={22} />
+          </button>
+          <button
+            onClick={nav.onNext}
+            className="absolute top-1/2 right-2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 opacity-0 transition group-hover:opacity-100 hover:bg-black/80 focus-visible:opacity-100 max-md:opacity-100"
+            aria-label="Next stream"
+            title="Next (→)"
+          >
+            <ChevronRight size={22} />
+          </button>
+        </>
+      )}
       <div className="absolute top-2 right-2 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
         {source === 'screen' && <StreamVolume p={p} />}
         {onUnfocus && (
@@ -340,6 +322,28 @@ export function CallView() {
     ui.setState({ miniScreen: null });
   }, [mini, sessionId]);
   const controlsVisible = useControlsVisible(root, presetMenu, inThisSession);
+  const stagedIndex = staged ? streams.findIndex((st) => st.key === staged.key) : -1;
+  const step = (delta: number) => {
+    if (!streams.length) return;
+    const next = stagedIndex < 0 ? (delta > 0 ? 0 : streams.length - 1) : (stagedIndex + delta + streams.length) % streams.length;
+    setFocus(streams[next].key);
+  };
+  // ← / → step through cameras and screens, Esc goes back to everyone (fullscreen keeps its own Esc).
+  const stepRef = useRef(step);
+  stepRef.current = step;
+  useEffect(() => {
+    if (!inThisSession) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (ui.getState().modal || t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.isContentEditable) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'ArrowRight') (e.preventDefault(), stepRef.current(1));
+      else if (e.key === 'ArrowLeft') (e.preventDefault(), stepRef.current(-1));
+      else if (e.key === 'Escape' && !document.fullscreenElement) setFocus((f) => (f === null ? f : null));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inThisSession]);
 
   if (!inThisSession) {
     return (
@@ -379,6 +383,14 @@ export function CallView() {
           >
             <MessageSquare size={16} /> Chat
           </button>
+          <button
+            className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-fg"
+            onClick={() => ui.setState((u) => ({ membersOpen: !u.membersOpen }))}
+            aria-label="Toggle member list"
+            title="Member list"
+          >
+            <Users size={18} />
+          </button>
         </header>
       )}
 
@@ -408,6 +420,7 @@ export function CallView() {
                 full={full}
                 onFullscreen={toggleFullscreen}
                 onUnfocus={focus !== null ? () => setFocus(null) : undefined}
+                nav={{ index: stagedIndex, total: streams.length, onPrev: () => step(-1), onNext: () => step(1) }}
               />
             </div>
             {!full && (

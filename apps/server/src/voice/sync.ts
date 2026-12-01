@@ -1,6 +1,9 @@
 import { prisma } from '../lib/db';
 import type { SessionHub } from '../sessions/hub';
+import { TrackSource, type ParticipantInfo } from 'livekit-server-sdk';
 import { parseRoomName, roomName, roomService } from './livekit';
+
+const sharing = (ps: ParticipantInfo[]) => ps.filter((p) => p.tracks.some((t) => t.source === TrackSource.SCREEN_SHARE)).map((p) => p.identity);
 
 /**
  * Keeps voice-channel occupancy in sync with LiveKit by polling its API.
@@ -19,14 +22,15 @@ export function startVoiceSync(hub: SessionHub, intervalMs = 5000) {
         const parsed = parseRoomName(room.name);
         if (!parsed) continue;
         live.add(parsed.channelId);
-        const ids = room.numParticipants > 0 ? (await roomService.listParticipants(room.name)).map((p) => p.identity) : [];
-        await hub.reconcileVoice(parsed.sessionId, parsed.channelId, ids);
+        const ps = room.numParticipants > 0 ? await roomService.listParticipants(room.name) : [];
+        await hub.reconcileVoice(parsed.sessionId, parsed.channelId, ps.map((p) => p.identity));
+        await hub.reconcileScreens(parsed.sessionId, parsed.channelId, sharing(ps));
       }
       for (const channelId of await hub.occupiedVoiceChannels()) {
         if (live.has(channelId)) continue;
         const ch = await prisma.channel.findUnique({ where: { id: channelId }, select: { sessionId: true } });
-        if (ch) await hub.reconcileVoice(ch.sessionId, channelId, []);
-        else await hub.reconcileVoice('', channelId, []);
+        await hub.reconcileVoice(ch?.sessionId ?? '', channelId, []);
+        await hub.reconcileScreens(ch?.sessionId ?? '', channelId, []);
       }
     } catch (err) {
       console.warn('[voice-sync]', (err as Error).message);
@@ -47,6 +51,7 @@ export function syncRoomSoon(hub: SessionHub, sessionId: string, channelId: stri
       try {
         const ps = await roomService.listParticipants(roomName(sessionId, channelId));
         await hub.reconcileVoice(sessionId, channelId, ps.map((p) => p.identity));
+        await hub.reconcileScreens(sessionId, channelId, sharing(ps));
       } catch {
         /* room may not exist yet */
       }

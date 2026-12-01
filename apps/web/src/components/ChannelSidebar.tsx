@@ -1,11 +1,12 @@
 import { canCreateChannel, canManageChannel, can, formatSessionCode } from '@zirzircord/shared';
 import { isChannelMuted, isSessionMuted, memberName } from '@zirzircord/client-core';
-import { Bell, BellOff, ChevronDown, Copy, Hash, LogOut, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
+import { Bell, BellOff, ChevronDown, Copy, Hash, LogOut, MonitorUp, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
 import { useState } from 'react';
 import { copyText } from '../lib/format';
 import { call, openModal, ui, useApp, useCall, zz } from '../lib/zz';
 import { UserPanel } from './UserPanel';
 import { Avatar, cx } from './ui';
+import { ParticipantMenu } from './ParticipantMenu';
 import { SessionPicture } from './SessionPicture';
 
 export function ChannelSidebar() {
@@ -22,11 +23,14 @@ export function ChannelSidebar() {
       sessionMuted: isSessionMuted(s, sid),
     };
   });
-  const { callChannel, speaking } = useCall((c) => ({
+  const { callChannel, speaking, localSharers } = useCall((c) => ({
     callChannel: c.channelId,
     speaking: c.participants.filter((p) => p.speaking).map((p) => p.id).join(','),
+    localSharers: c.participants.filter((p) => p.screenSharing).map((p) => p.id).join(','),
   }));
   const [menu, setMenu] = useState(false);
+  // Volume / moderation popover for someone in a voice channel.
+  const [voiceMenu, setVoiceMenu] = useState<{ userId: string; channelId: string; x: number; y: number } | null>(null);
   if (!view) return null;
   const { session, myRole, channels, presence } = view;
   const isMod = can(myRole, 'session.editSettings');
@@ -139,16 +143,30 @@ export function ChannelSidebar() {
               />
               {occupants.map((uid) => {
                 const m = view.members[uid];
+                const isMe = uid === me.id;
+                // People in my call: live from LiveKit; elsewhere: what the server reports.
+                const sharing = callChannel === c.id ? localSharers.split(',').includes(uid) : (view.screens?.[c.id] ?? []).includes(uid);
                 return (
-                  <div key={uid} className="flex items-center gap-2 py-1 pr-2 pl-8 text-sm text-muted">
+                  <button
+                    key={uid}
+                    disabled={isMe}
+                    onClick={(e) => setVoiceMenu({ userId: uid, channelId: c.id, x: e.clientX, y: e.clientY })}
+                    title={isMe ? undefined : 'Volume and options'}
+                    className="flex w-full items-center gap-2 rounded py-1 pr-2 pl-8 text-left text-sm text-muted enabled:hover:bg-hover enabled:hover:text-fg"
+                  >
                     <Avatar
                       name={memberName(view, uid)}
                       url={m?.user.avatarUrl} staticUrl={m?.user.avatarStaticUrl}
                       size={22}
                       speaking={callChannel === c.id && speaking.split(',').includes(uid)}
                     />
-                    <span className="truncate">{memberName(view, uid)}</span>
-                  </div>
+                    <span className="min-w-0 flex-1 truncate">{memberName(view, uid)}</span>
+                    {sharing && (
+                      <span className="flex shrink-0 items-center gap-1 rounded bg-danger px-1 text-[10px] leading-4 font-bold text-white" title="Sharing their screen">
+                        <MonitorUp size={11} /> LIVE
+                      </span>
+                    )}
+                  </button>
                 );
               })}
             </div>
@@ -156,6 +174,14 @@ export function ChannelSidebar() {
         })}
       </div>
       <UserPanel />
+      {voiceMenu && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setVoiceMenu(null)} />
+          <div className="fixed z-50" style={{ left: Math.min(voiceMenu.x, window.innerWidth - 256), top: Math.min(voiceMenu.y, window.innerHeight - 260) }}>
+            <ParticipantMenu sessionId={session.id} userId={voiceMenu.userId} channelId={voiceMenu.channelId} onDone={() => setVoiceMenu(null)} />
+          </div>
+        </>
+      )}
     </aside>
   );
 }

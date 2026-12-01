@@ -166,6 +166,8 @@ export interface SessionSnapshot {
   channels: ChannelDTO[];
   presence: PresenceState;
   voice: Record<string, string[]>;
+  /** channelId -> user ids sharing their screen there */
+  screens: Record<string, string[]>;
   notify: NotifySettings;
   /** channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, string | null>;

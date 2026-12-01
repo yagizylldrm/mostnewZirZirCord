@@ -5,7 +5,7 @@ import { QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, f
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentRef, useEffect, useMemo, useState, useRef } from 'react';
 import { AppState as RNAppState } from 'react-native';
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentView } from '../components/Attachments';
 import { Composer } from '../components/Composer';
@@ -439,10 +439,17 @@ function VoiceTab({ sessionId }: { sessionId: string }) {
                   {occ.length > 0 && (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                       {occ.map((uid) => (
-                        <View key={uid} style={[s.row, { gap: 6 }]}>
+                        <Pressable
+                          key={uid}
+                          disabled={uid === zz.state.me?.id}
+                          onPress={() => participantMenu(sessionId, uid, ch.id)}
+                          accessibilityLabel={`${memberName(view, uid)}: volume and options`}
+                          style={[s.row, { gap: 6 }]}
+                        >
                           <Avatar name={memberName(view, uid)} url={view.members[uid]?.user.avatarUrl} staticUrl={view.members[uid]?.user.avatarStaticUrl} size={22} />
                           <Text style={s.muted}>{memberName(view, uid)}</Text>
-                        </View>
+                          {(view.screens?.[ch.id] ?? []).includes(uid) && <LiveBadge />}
+                        </Pressable>
                       ))}
                     </View>
                   )}
@@ -464,6 +471,12 @@ function CallStage({ sessionId }: { sessionId: string }) {
   const sharer = c.participants.find((p) => p.screenSharing && !p.isLocal) ?? c.participants.find((p) => p.screenSharing);
   const channel = view?.channels.find((ch) => ch.id === c.channelId);
   const [mini, setMini] = useState(false);
+  // Fullscreen viewer: swipe between every camera and screen share.
+  const streams = [
+    ...c.participants.filter((p) => p.screenSharing).map((p) => ({ key: `screen:${p.id}`, id: p.id, source: 'screen' as const })),
+    ...c.participants.filter((p) => p.cameraOn).map((p) => ({ key: `camera:${p.id}`, id: p.id, source: 'camera' as const })),
+  ];
+  const [viewer, setViewer] = useState<string | null>(null);
 
   const leave = async () => {
     await call.leave();
@@ -494,6 +507,7 @@ function CallStage({ sessionId }: { sessionId: string }) {
           </Text>
           <View style={{ position: 'absolute', top: 6, right: 6, flexDirection: 'row', gap: 6 }}>
             <ScreenSoundBtn p={sharer} />
+            <StageBtn label="Fullscreen" glyph="⛶" onPress={() => setViewer(`screen:${sharer.id}`)} />
             <StageBtn label="Minimize" glyph="↘︎" onPress={() => setMini(true)} />
           </View>
         </View>
@@ -505,7 +519,8 @@ function CallStage({ sessionId }: { sessionId: string }) {
           return (
             <Pressable
               key={p.id}
-              onLongPress={() => !p.isLocal && participantMenu(sessionId, p.id, p.volume)}
+              onPress={() => p.cameraOn && setViewer(`camera:${p.id}`)}
+              onLongPress={() => !p.isLocal && participantMenu(sessionId, p.id, c.channelId!)}
               style={{ width: '48%', aspectRatio: 1.2, backgroundColor: C.side, borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: p.speaking ? C.ok : 'transparent' }}
             >
               {camTrack ? (
@@ -542,6 +557,7 @@ function CallStage({ sessionId }: { sessionId: string }) {
           <Text style={{ color: 'white', fontWeight: '700' }}>Hold to talk</Text>
         </Pressable>
       )}
+      {viewer && <StreamViewer sessionId={sessionId} streams={streams} start={viewer} version={c.v} onClose={() => setViewer(null)} />}
       <View style={[s.row, { justifyContent: 'center', gap: 12, paddingTop: 8, paddingBottom: insets.bottom + 10 }]}>
         <RoundBtn label="Mute" icon={<Text style={{ fontSize: 20 }}>{c.mic ? '🎙️' : '🔇'}</Text>} off={!c.mic} onPress={() => call.toggleMic()} />
         <RoundBtn label="Deafen" icon={<Text style={{ fontSize: 20 }}>{c.deaf ? '🙉' : '🎧'}</Text>} off={c.deaf} onPress={() => call.toggleDeafen()} />
@@ -575,13 +591,17 @@ function ScreenSoundBtn({ p, small }: { p: CallParticipant; small?: boolean }) {
   );
 }
 
-function participantMenu(sessionId: string, userId: string, volume: number) {
+/** Volume (saved, also before joining their call) and moderation for someone in a voice channel. */
+function participantMenu(sessionId: string, userId: string, channelId: string) {
   const view = zz.state.sessions[sessionId];
-  const channelId = call.state.channelId!;
   const target = view?.members[userId];
+  const volume = call.getUserVolume(userId);
+  const pct = (v: number) => `${Math.round(v * 100)}%${Math.abs(volume - v) < 0.01 ? ' ✓' : ''}`;
   const buttons: { text: string; style?: 'destructive' | 'cancel'; onPress?: () => void }[] = [
     { text: volume > 0 ? 'Mute for me' : 'Unmute for me', onPress: () => call.setUserVolume(userId, volume > 0 ? 0 : 1) },
-    { text: 'Volume 200%', onPress: () => call.setUserVolume(userId, 2) },
+    { text: `Volume ${pct(0.5)}`, onPress: () => call.setUserVolume(userId, 0.5) },
+    { text: `Volume ${pct(1)}`, onPress: () => call.setUserVolume(userId, 1) },
+    { text: `Volume ${pct(2)}`, onPress: () => call.setUserVolume(userId, 2) },
   ];
   if (view && canModerate(view.myRole, target?.role) && can(view.myRole, 'voice.serverMute')) {
     const muted = !!target?.serverMuted;
@@ -590,6 +610,74 @@ function participantMenu(sessionId: string, userId: string, volume: number) {
   }
   buttons.push({ text: 'Cancel', style: 'cancel' });
   Alert.alert(memberName(view, userId), undefined, buttons);
+}
+
+function LiveBadge() {
+  return (
+    <View style={{ backgroundColor: C.danger, borderRadius: 4, paddingHorizontal: 4 }}>
+      <Text style={{ color: 'white', fontSize: 10, fontWeight: '800' }}>🖥 LIVE</Text>
+    </View>
+  );
+}
+
+/** Fullscreen streams: swipe left/right between every camera and screen share. */
+function StreamViewer({
+  sessionId,
+  streams,
+  start,
+  version,
+  onClose,
+}: {
+  sessionId: string;
+  streams: { key: string; id: string; source: 'screen' | 'camera' }[];
+  start: string;
+  version: number;
+  onClose: () => void;
+}) {
+  const view = useApp((st) => st.sessions[sessionId]);
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const startIndex = Math.max(0, streams.findIndex((st) => st.key === start));
+  const [index, setIndex] = useState(startIndex);
+  useEffect(() => {
+    if (!streams.length) onClose(); // everything stopped
+  }, [streams.length, onClose]);
+  if (!streams.length) return null;
+  return (
+    <Modal visible animationType="fade" onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
+      <View style={{ flex: 1, backgroundColor: 'black' }}>
+        <FlatList
+          data={streams}
+          keyExtractor={(st) => st.key}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          initialScrollIndex={startIndex}
+          getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
+          onMomentumScrollEnd={(e) => setIndex(Math.round(e.nativeEvent.contentOffset.x / width))}
+          renderItem={({ item: st }) => (
+            <View style={{ width, height }}>
+              <VideoView key={`${st.key}-${version}`} videoTrack={call.getVideoTrack(st.id, st.source)} objectFit="contain" style={{ flex: 1 }} />
+              <Text style={{ position: 'absolute', left: 12, bottom: insets.bottom + 40, color: 'white', backgroundColor: '#0009', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                {st.source === 'screen' ? '🖥 ' : '📷 '}
+                {memberName(view, st.id)}
+              </Text>
+            </View>
+          )}
+        />
+        <Pressable onPress={onClose} accessibilityLabel="Close" hitSlop={12} style={{ position: 'absolute', top: insets.top + 10, right: 14, backgroundColor: '#0009', borderRadius: 18, width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ color: 'white', fontSize: 18 }}>✕</Text>
+        </Pressable>
+        {streams.length > 1 && (
+          <View style={{ position: 'absolute', bottom: insets.bottom + 14, alignSelf: 'center', flexDirection: 'row', gap: 6 }}>
+            {streams.map((st, i) => (
+              <View key={st.key} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: i === index ? 'white' : '#fff6' }} />
+            ))}
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
 }
 
 // ---------------------------------------------------------------- members

@@ -413,6 +413,14 @@ export class CallManager {
   }
 
   /** Sets how loud someone's screen-share sound plays for me (kept between calls). */
+  /** Saved volume for someone (also usable before joining their call: it's applied on join). */
+  getUserVolume(identity: string) {
+    return playableVolume(this.volumes.get(identity) ?? 1);
+  }
+  getScreenVolume(identity: string) {
+    return playableVolume(this.screenVolumes.get(identity) ?? 1);
+  }
+
   setScreenVolume(identity: string, requested: number) {
     this.screenVolumes.set(identity, playableVolume(requested));
     this.savePrefs();

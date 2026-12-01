@@ -31,6 +31,8 @@ export interface ServerToClientEvents {
   'reaction:update': (p: { channelId: string; messageId: string; reactions: ReactionDTO[] }) => void;
   typing: (p: { channelId: string; userId: string }) => void;
   'voice:state': (p: { sessionId: string; channelId: string; participants: string[] }) => void;
+  /** Who shares their screen in a voice channel (shown in the sidebar, also to people not in the call). */
+  'voice:screens': (p: { sessionId: string; channelId: string; sharers: string[] }) => void;
   'user:updated': (u: PublicUser) => void;
   /** A member of this session deleted their account: their messages now show as "Deleted user". */
   'user:deleted': (p: { sessionId: string; userId: string }) => void;

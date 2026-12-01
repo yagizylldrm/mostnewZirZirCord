@@ -21,6 +21,8 @@ export interface SessionView {
   channels: ChannelDTO[];
   presence: PresenceState;
   voice: Record<string, string[]>;
+  /** channelId -> who shares their screen there */
+  screens: Record<string, string[]>;
 }
 
 /** A message as shown in the UI: server messages plus the sender's own optimistic ones. */
