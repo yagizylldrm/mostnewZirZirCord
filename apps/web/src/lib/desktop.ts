@@ -13,7 +13,8 @@ export interface DesktopBridge {
   apiUrl?: string;
   onScreenPickerRequest(cb: (sources: ScreenSource[]) => void): () => void;
   chooseScreenSource(id: string | null, withAudio: boolean): void;
-  setPttKey(code: string | null): void;
+  /** Registers the global push-to-talk key (null releases it). Tauri resolves false when the system refuses it. */
+  setPttKey(code: string | null): Promise<boolean> | void;
   onPtt(cb: (pressed: boolean) => void): () => void;
   onDeepLink(cb: (code: string) => void): () => void;
   setBadge(count: number): void;
@@ -50,7 +51,7 @@ function createTauriBridge(t: TauriGlobal): DesktopBridge {
     // Screen sharing has no native picker in the Tauri shell yet.
     onScreenPickerRequest: () => () => {},
     chooseScreenSource: () => {},
-    setPttKey: (code) => call('set_ptt_key', { code }),
+    setPttKey: (code) => t.core.invoke('set_ptt_key', { code }).then((ok) => ok !== false),
     onPtt: (cb) => on<boolean>('ptt', cb),
     onDeepLink: (cb) => on<string>('deep-link', cb),
     setBadge: (count) => call('set_badge', { count: Math.max(0, Math.floor(count)) }),

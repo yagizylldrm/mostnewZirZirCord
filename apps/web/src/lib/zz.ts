@@ -76,6 +76,8 @@ export interface UiState {
   profile: { userId: string; sessionId: string; x: number; y: number } | null;
   lightbox: string | null;
   pttKey: string;
+  /** Desktop global push-to-talk key: registered, refused by the system (e.g. Wayland), or not needed right now. */
+  globalPtt: 'off' | 'ok' | 'failed';
   /** In-app keyboard shortcuts (see @zirzircord/shared shortcuts). */
   shortcuts: Bindings;
   /** Screen share shown in the floating mini player (stays visible over chat). */
@@ -90,6 +92,7 @@ export const ui = createStore<UiState>(() => ({
   profile: null,
   lightbox: null,
   miniScreen: null,
+  globalPtt: 'off',
   shortcuts: (() => {
     try {
       return parseBindings(localStorage.getItem('zz.shortcuts'));

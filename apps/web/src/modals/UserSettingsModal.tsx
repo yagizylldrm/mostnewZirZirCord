@@ -220,6 +220,7 @@ function VoiceSettings() {
     output: c.outputDeviceId,
   }));
   const pttKey = useUi((u) => u.pttKey);
+  const globalPtt = useUi((u) => u.globalPtt);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [binding, setBinding] = useState(false);
   const [level, setLevel] = useState(0);
@@ -237,7 +238,6 @@ function VoiceSettings() {
       try {
         localStorage.setItem('zz.pttKey', e.code);
       } catch {}
-      if (call.state.pttMode) desktop?.setPttKey(e.code);
       setBinding(false);
     };
     window.addEventListener('keydown', onKey, { once: true });
@@ -333,7 +333,11 @@ function VoiceSettings() {
       <div className="divide-y divide-line">
         <ToggleRow
           title="Push to talk"
-          desc={desktop ? 'Works even when ZirZirCord is in the background.' : 'Works while this tab is focused. Use the desktop app for a global key.'}
+          desc={
+            desktop
+              ? 'Works everywhere while you are in a call, even when ZirZirCord is in the background.'
+              : 'Works while this tab is in front, also while typing. Browsers don’t let a page hear keys pressed in other apps: use the desktop app for that.'
+          }
           checked={c.ptt}
           onChange={(v) => call.setPttMode(v)}
         />
@@ -343,11 +347,30 @@ function VoiceSettings() {
           <Button variant="secondary" onClick={() => setBinding(true)} className="font-mono">
             {binding ? 'Press any key…' : pttKey}
           </Button>
+          {TYPING_KEY.test(pttKey) && (
+            <p className="mt-1.5 text-xs text-muted">
+              While you’re in a call this key won’t type in the message box. Pick a key like F8 or Caps Lock to keep typing it.
+            </p>
+          )}
+          {globalPtt === 'failed' && (
+            <p className="mt-1.5 text-xs text-warn">
+              Your system refused this key as a global shortcut (Linux Wayland doesn’t allow them, or another app uses the key). It still works while ZirZirCord
+              is in front.
+            </p>
+          )}
+          {window.zirzirDesktop && desktop?.platform === 'darwin' && (
+            <p className="mt-1.5 text-xs text-muted">
+              macOS: allow ZirZirCord under System Settings → Privacy &amp; Security → Accessibility and Input Monitoring, then restart the app.
+            </p>
+          )}
         </Field>
       )}
     </div>
   );
 }
+
+/** Keys that type a character (they're kept out of the message box while talking). */
+const TYPING_KEY = /^(Key[A-Z]|Digit\d|Numpad\d|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)$/;
 
 const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 

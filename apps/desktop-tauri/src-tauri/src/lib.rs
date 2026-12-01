@@ -68,28 +68,33 @@ fn set_badge(window: WebviewWindow, count: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Registers the global push-to-talk key (`None` releases it). The web UI only asks for it while
+/// you're in a push-to-talk call, so the key isn't taken from other apps the rest of the time.
+/// Returns false when the system refuses the shortcut (e.g. Linux Wayland, or another app owns it);
+/// push-to-talk then keeps working while the window is focused.
 #[tauri::command]
 fn set_ptt_key(
     app: AppHandle,
     window: WebviewWindow,
     state: tauri::State<Ptt>,
     code: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     only_main(&window)?;
     let gs = app.global_shortcut();
     let mut slot = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(old) = slot.take() {
         let _ = gs.unregister(old);
     }
-    let Some(code) = code else { return Ok(()) };
+    let Some(code) = code else { return Ok(true) };
     // DOM KeyboardEvent.code names ("KeyV", "Backquote", "F8"…) match keyboard_types::Code.
-    let Ok(key) = Code::from_str(&code) else { return Ok(()) };
+    let Ok(key) = Code::from_str(&code) else { return Ok(false) };
     let shortcut = Shortcut::new(None, key);
-    // May fail (e.g. key already taken); push-to-talk then just keeps working in-window.
     if gs.register(shortcut).is_ok() {
         *slot = Some(shortcut);
+        Ok(true)
+    } else {
+        Ok(false)
     }
-    Ok(())
 }
 
 fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
