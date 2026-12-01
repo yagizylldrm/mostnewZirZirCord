@@ -22,7 +22,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "live": "node scripts/live.mjs",
-    "deploy:web": "node scripts/live.mjs --redeploy-web",
+    "deploy:web": "node scripts/live.mjs --redeploy-web --api-url=https://api.yagizylldrm.dev",
     "deploy:api": "node scripts/deploy-api.mjs"
   },
   "devDependencies": {
