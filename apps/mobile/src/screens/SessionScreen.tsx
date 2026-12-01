@@ -15,6 +15,7 @@ import { C, s } from '../theme';
 import { call, useApp, useCall, zz } from '../zz';
 import { NotificationSheet } from './NotificationSheet';
 import { SessionSettingsSheet } from './SessionSettingsSheet';
+import { nav, useNav } from '../nav';
 import { MemberRolesRow } from './RolesSection';
 
 type Tab = 'chat' | 'voice' | 'members';
@@ -22,7 +23,16 @@ type Tab = 'chat' | 'voice' | 'members';
 export function SessionScreen({ sessionId }: { sessionId: string }) {
   const insets = useSafeAreaInsets();
   const view = useApp((st) => st.sessions[sessionId]);
-  const [tab, setTab] = useState<Tab>('chat');
+  const [tab, setTab] = useState<Tab>(() => nav.getState().wantTab ?? 'chat');
+  // Tell the call bubble which tab is showing; follow requests from the bubble / notifications.
+  useEffect(() => {
+    nav.setState({ visibleTab: tab, wantTab: null });
+    return () => nav.setState({ visibleTab: null });
+  }, [tab]);
+  const wantTab = useNav((n) => n.wantTab);
+  useEffect(() => {
+    if (wantTab) setTab(wantTab);
+  }, [wantTab]);
   const [settings, setSettings] = useState(false);
   const [notifs, setNotifs] = useState(false);
   const chatUnread = useApp((st) => {

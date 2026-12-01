@@ -3,7 +3,9 @@ import * as Linking from 'expo-linking';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { CallBubble } from './src/components/CallBubble';
 import { ActionSheetHost, Toasts } from './src/components/ui';
+import { registerPush, startPushHandling } from './src/push';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SessionScreen } from './src/screens/SessionScreen';
@@ -17,6 +19,13 @@ function Root() {
     adding: s.addingAccount,
     active: s.activeSessionId && s.sessions[s.activeSessionId] ? s.activeSessionId : null,
   }));
+
+  // Push: ask once after signing in (Android 13+ prompts), register this phone, handle taps.
+  useEffect(() => {
+    if (!me) return;
+    void registerPush().catch(() => {});
+  }, [me?.id]);
+  useEffect(() => startPushHandling(), []);
 
   // zirzircord://join/ABCD-EFGH links
   useEffect(() => {
@@ -55,6 +64,7 @@ export default function App() {
         {booted ? (
           <>
             <Root />
+            <CallBubble />
             <Toasts />
             <ActionSheetHost />
           </>
