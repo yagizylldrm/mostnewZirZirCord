@@ -1,9 +1,10 @@
 import { can, canModerate } from '@zirzircord/shared';
+import { myActor, actorOf, type SessionView } from '@zirzircord/client-core';
 import { Clock, Copy, Crown } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { copyText } from '../lib/format';
 import { ui, useApp, useUi, zz } from '../lib/zz';
-import { Avatar, Banner, RoleBadge } from './ui';
+import { Avatar, Banner, RoleBadge, cx } from './ui';
 
 export function ProfilePopover() {
   const profile = useUi((u) => u.profile);
@@ -31,7 +32,8 @@ export function ProfilePopover() {
   const sid = view.session.id;
   const u = member.user;
   const isMe = u.id === meId;
-  const mayModerate = !isMe && canModerate(view.myRole, member.role);
+  const me = myActor(view, meId);
+  const mayModerate = !isMe && canModerate(me, actorOf(view, u.id));
   const act = (fn: () => Promise<unknown>, msg: string) => async () => {
     close();
     if ((await zz.attempt(fn)) !== undefined) zz.notify(msg, 'success');
@@ -69,6 +71,7 @@ export function ProfilePopover() {
           </button>
           {u.isGuest && <div className="mt-1 text-xs text-faint">Guest</div>}
           {u.bio && <p className="mt-3 rounded-md bg-side p-2 text-sm whitespace-pre-wrap">{u.bio}</p>}
+          <MemberRoles view={view} userId={u.id} canAssign={can(me, 'session.manageRoles')} />
 
           {(mayModerate || (view.myRole === 'OWNER' && !isMe)) && (
             <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm">
@@ -95,7 +98,7 @@ export function ProfilePopover() {
                   Transfer ownership
                 </button>
               )}
-              {mayModerate && can(view.myRole, 'voice.serverMute') && (
+              {mayModerate && can(me, 'voice.serverMute') && (
                 <button
                   className="w-full rounded px-2 py-1.5 text-left hover:bg-hover"
                   onClick={act(() => zz.api.serverMute(sid, u.id, !member.serverMuted), member.serverMuted ? 'Server mute removed' : 'Server muted')}
@@ -104,7 +107,7 @@ export function ProfilePopover() {
                 </button>
               )}
               {mayModerate &&
-                can(view.myRole, 'session.timeout') &&
+                can(me, 'session.timeout') &&
                 (timedOutUntil ? (
                   <button
                     className="w-full rounded px-2 py-1.5 text-left hover:bg-hover"
@@ -140,7 +143,7 @@ export function ProfilePopover() {
                     Time out…
                   </button>
                 ))}
-              {mayModerate && can(view.myRole, 'session.kick') && (
+              {mayModerate && can(me, 'session.kick') && (
                 <button
                   className="w-full rounded px-2 py-1.5 text-left text-danger hover:bg-danger hover:text-white"
                   onClick={act(() => zz.api.kick(sid, u.id), 'Kicked')}
@@ -148,7 +151,7 @@ export function ProfilePopover() {
                   Kick from session
                 </button>
               )}
-              {mayModerate && can(view.myRole, 'session.ban') && (
+              {mayModerate && can(me, 'session.ban') && (
                 <button
                   className="w-full rounded px-2 py-1.5 text-left text-danger hover:bg-danger hover:text-white"
                   onClick={() => {
@@ -173,3 +176,44 @@ const TIMEOUT_CHOICES: [string, number][] = [
   ['1 day', 1440],
   ['1 week', 10080],
 ];
+
+/** Role chips for a member; the owner can tick roles on and off right here. */
+function MemberRoles({ view, userId, canAssign }: { view: SessionView; userId: string; canAssign: boolean }) {
+  const roles = view.roles ?? [];
+  const held = view.members[userId]?.roleIds ?? [];
+  if (!roles.length || (!held.length && !canAssign)) return null;
+  const toggle = (id: string) => {
+    const next = held.includes(id) ? held.filter((x) => x !== id) : [...held, id];
+    void zz.attempt(() => zz.api.setMemberRoles(view.session.id, userId, next));
+  };
+  return (
+    <div className="mt-3">
+      <div className="mb-1 text-[11px] font-bold tracking-wide text-muted uppercase">Roles</div>
+      <div className="flex flex-wrap gap-1">
+        {roles
+          .filter((r) => canAssign || held.includes(r.id))
+          .map((r) => {
+            const on = held.includes(r.id);
+            return (
+              <button
+                key={r.id}
+                disabled={!canAssign}
+                onClick={() => toggle(r.id)}
+                aria-pressed={on}
+                aria-label={canAssign ? (on ? `Remove ${r.name}` : `Give ${r.name}`) : r.name}
+                title={canAssign ? (on ? `Remove ${r.name}` : `Give ${r.name}`) : undefined}
+                className={cx(
+                  'flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition',
+                  on ? 'border-line bg-side text-fg' : 'border-dashed border-line text-faint hover:text-muted',
+                  !canAssign && 'cursor-default',
+                )}
+              >
+                <span className="size-2 rounded-full" style={{ background: r.color ?? 'var(--color-faint)' }} />
+                {r.name}
+              </button>
+            );
+          })}
+      </div>
+    </div>
+  );
+}

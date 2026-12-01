@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { AudioSession, VideoView } from '@livekit/react-native';
-import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, listedMembers, memberName, mentionsToText, sessionUnread, mediaLabel } from '@zirzircord/client-core';
+import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, listedMembers, memberName, mentionsToText, sessionUnread, mediaLabel, myActor, actorOf, memberColor } from '@zirzircord/client-core';
 import { QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, type MessageDTO } from '@zirzircord/shared';
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentRef, useEffect, useMemo, useState, useRef } from 'react';
@@ -15,6 +15,7 @@ import { C, s } from '../theme';
 import { call, useApp, useCall, zz } from '../zz';
 import { NotificationSheet } from './NotificationSheet';
 import { SessionSettingsSheet } from './SessionSettingsSheet';
+import { MemberRolesRow } from './RolesSection';
 
 type Tab = 'chat' | 'voice' | 'members';
 
@@ -76,7 +77,7 @@ export function SessionScreen({ sessionId }: { sessionId: string }) {
       </View>
 
       <Sheet visible={menu} title={view.session.name} onClose={() => setMenu(false)}>
-        {can(view.myRole, 'session.editSettings') && <Btn variant="secondary" title="⚙️ Session settings" onPress={() => (setMenu(false), setSettings(true))} />}
+        {can(myActor(view, zz.state.me?.id), 'session.editSettings') && <Btn variant="secondary" title="⚙️ Session settings" onPress={() => (setMenu(false), setSettings(true))} />}
         <Btn variant="secondary" title="🔔 Notification settings" onPress={() => (setMenu(false), setNotifs(true))} />
         <NicknameEditor sessionId={sessionId} />
         <Btn
@@ -158,7 +159,7 @@ function ChatTab({ sessionId }: { sessionId: string }) {
             )}
           </Pressable>
         ))}
-        {view && canCreateChannel(view.myRole, 'TEXT', view.session) && (
+        {view && canCreateChannel(myActor(view, zz.state.me?.id), 'TEXT', view.session) && (
           <Pressable onPress={() => setNewChannel(true)} style={{ backgroundColor: C.side, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 }}>
             <Text style={{ color: C.ok, fontWeight: '700' }}>＋</Text>
           </Pressable>
@@ -214,7 +215,7 @@ function Messages({ sessionId, channelId, onReply }: { sessionId: string; channe
           const prev = data[index + 1];
           const grouped = prev && prev.authorId === m.authorId && new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < 5 * 60_000;
           const member = m.authorId ? view?.members[m.authorId] : undefined;
-          const color = !m.authorId ? C.muted : member?.role === 'OWNER' ? C.owner : member?.role === 'MOD' ? C.mod : C.fg;
+          const color = !m.authorId ? C.muted : (memberColor(view, m.authorId) ?? (member?.role === 'OWNER' ? C.owner : member?.role === 'MOD' ? C.mod : C.fg));
           return (
             <Pressable
               onLongPress={() => !m.pending && onLongPress(m)}
@@ -304,7 +305,7 @@ function Messages({ sessionId, channelId, onReply }: { sessionId: string; channe
             )}
             {!timedOut && <Btn variant="secondary" title="Reply" onPress={() => (setActions(null), onReply(actions))} />}
             {!!actions.content && <Btn variant="secondary" title="Copy text" onPress={async () => (setActions(null), await Clipboard.setStringAsync(actions.content), zz.notify('Copied', 'success'))} />}
-            {(actions.authorId === meId || can(view?.myRole, 'message.deleteAny')) && (
+            {(actions.authorId === meId || can(myActor(view, zz.state.me?.id), 'message.deleteAny')) && (
               <Btn
                 variant="danger"
                 title="Delete message"
@@ -456,7 +457,7 @@ function VoiceTab({ sessionId }: { sessionId: string }) {
                 </View>
               );
             })}
-          {canCreateChannel(view.myRole, 'VOICE', view.session) && <Btn variant="secondary" title="＋ New voice channel" onPress={() => setNewChannel(true)} />}
+          {canCreateChannel(myActor(view, zz.state.me?.id), 'VOICE', view.session) && <Btn variant="secondary" title="＋ New voice channel" onPress={() => setNewChannel(true)} />}
         </ScrollView>
       )}
       <NewChannelSheet sessionId={sessionId} type="VOICE" visible={newChannel} onClose={() => setNewChannel(false)} />
@@ -603,7 +604,7 @@ function participantMenu(sessionId: string, userId: string, channelId: string) {
     { text: `Volume ${pct(1)}`, onPress: () => call.setUserVolume(userId, 1) },
     { text: `Volume ${pct(2)}`, onPress: () => call.setUserVolume(userId, 2) },
   ];
-  if (view && canModerate(view.myRole, target?.role) && can(view.myRole, 'voice.serverMute')) {
+  if (view && canModerate(myActor(view, zz.state.me?.id), actorOf(view, userId)) && can(myActor(view, zz.state.me?.id), 'voice.serverMute')) {
     const muted = !!target?.serverMuted;
     buttons.push({ text: muted ? 'Remove server mute' : 'Server mute (in this session)', onPress: () => zz.attempt(() => zz.api.serverMute(sessionId, userId, !muted)) });
     buttons.push({ text: 'Disconnect from channel', style: 'destructive', onPress: () => zz.attempt(() => zz.api.channelKick(channelId, userId)) });
@@ -692,7 +693,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
   const row = (m: (typeof online)[number], present: boolean) => (
     <Pressable key={m.user.id} onPress={() => setSelected(m.user.id)} style={[s.row, { gap: 10, paddingVertical: 8, opacity: present ? 1 : 0.45 }]}>
       <Avatar name={memberName(view, m.user.id)} url={m.user.avatarUrl} staticUrl={m.user.avatarStaticUrl} size={36} status={present ? m.user.status : null} />
-      <Text style={[s.text, s.flex, { color: m.role === 'OWNER' ? C.owner : m.role === 'MOD' ? C.mod : C.fg }]} numberOfLines={1}>
+      <Text style={[s.text, s.flex, { color: memberColor(view, m.user.id) ?? (m.role === 'OWNER' ? C.owner : m.role === 'MOD' ? C.mod : C.fg) }]} numberOfLines={1}>
         {memberName(view, m.user.id)} {view.presence.hostId === m.user.id ? '👑' : ''}
         {isTimedOut(m.timeoutUntil) ? ' ⏱' : ''}
       </Text>
@@ -700,7 +701,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
     </Pressable>
   );
   const sel = selected ? view.members[selected] : undefined;
-  const mayMod = sel && sel.user.id !== meId && canModerate(view.myRole, sel.role);
+  const mayMod = sel && sel.user.id !== meId && canModerate(myActor(view, zz.state.me?.id), actorOf(view, sel.user.id));
   const act = (fn: () => Promise<unknown>, msg: string) => async () => {
     setSelected(null);
     if ((await zz.attempt(fn)) !== undefined) zz.notify(msg, 'success');
@@ -727,6 +728,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
               <Text style={[s.muted, { fontFamily: 'Menlo' }]}>{sel.user.publicId} ⧉</Text>
             </Pressable>
             {sel.user.bio ? <Text style={[s.card, s.text]}>{sel.user.bio}</Text> : null}
+            <MemberRolesRow view={view} userId={sel.user.id} canAssign={can(myActor(view, meId), 'session.manageRoles')} />
             {view.myRole === 'OWNER' && sel.user.id !== meId && sel.role !== 'OWNER' && (
               <Btn
                 variant="secondary"
@@ -737,7 +739,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
             {view.myRole === 'OWNER' && sel.user.id !== meId && (
               <Btn variant="secondary" title="Transfer ownership" onPress={act(() => zz.api.transferOwnership(sessionId, sel.user.publicId), 'Ownership transferred')} />
             )}
-            {mayMod && can(view.myRole, 'voice.serverMute') && (
+            {mayMod && can(myActor(view, zz.state.me?.id), 'voice.serverMute') && (
               <Btn
                 variant="secondary"
                 title={sel.serverMuted ? 'Remove server mute' : 'Server mute (can’t talk in voice)'}
@@ -745,7 +747,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
               />
             )}
             {mayMod &&
-              can(view.myRole, 'session.timeout') &&
+              can(myActor(view, zz.state.me?.id), 'session.timeout') &&
               (isTimedOut(sel.timeoutUntil) ? (
                 <Btn
                   variant="secondary"

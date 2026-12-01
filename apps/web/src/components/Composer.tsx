@@ -1,5 +1,5 @@
 import { LIMITS, canMentionEveryone, mentionToken, parseFormat } from '@zirzircord/shared';
-import { listedMembers, memberName, type OutgoingFile } from '@zirzircord/client-core';
+import { listedMembers, memberName, type OutgoingFile, myActor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { FileText, Mic, PlusCircle, Send, Smile, Square, Sticker, Trash2, X } from 'lucide-react';
 import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -33,7 +33,7 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   // @mention autocomplete: names typed as "@Name" are turned into <@id> tokens when sending.
   const mentionMap = useRef(new Map<string, string>());
   const [suggest, setSuggest] = useState<{ query: string; index: number } | null>(null);
-  const mayEveryone = !!view && canMentionEveryone(view.myRole, view.session);
+  const mayEveryone = !!view && canMentionEveryone(myActor(view, meId), view.session);
   const suggestions = useMemo(() => {
     if (!suggest || !view) return [];
     const q = suggest.query.toLowerCase();

@@ -1,5 +1,5 @@
 import { canCreateChannel, canManageChannel, can, formatSessionCode } from '@zirzircord/shared';
-import { isChannelMuted, isSessionMuted, memberName } from '@zirzircord/client-core';
+import { isChannelMuted, isSessionMuted, memberName, myActor, memberColor } from '@zirzircord/client-core';
 import { Bell, BellOff, ChevronDown, Copy, Hash, LogOut, MonitorUp, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
 import { useState } from 'react';
 import { copyText } from '../lib/format';
@@ -33,7 +33,8 @@ export function ChannelSidebar() {
   const [voiceMenu, setVoiceMenu] = useState<{ userId: string; channelId: string; x: number; y: number } | null>(null);
   if (!view) return null;
   const { session, myRole, channels, presence } = view;
-  const isMod = can(myRole, 'session.editSettings');
+  const meActor = myActor(view, me.id);
+  const isMod = can(meActor, 'session.editSettings');
   const text = channels.filter((c) => c.type === 'TEXT');
   const voice = channels.filter((c) => c.type === 'VOICE');
   const hostName = presence.hostId ? memberName(view, presence.hostId) : '—';
@@ -110,7 +111,7 @@ export function ChannelSidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-3">
-        <Category title="Text channels" canAdd={canCreateChannel(myRole, 'TEXT', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'TEXT' })} />
+        <Category title="Text channels" canAdd={canCreateChannel(meActor, 'TEXT', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'TEXT' })} />
         {text.map((c) => (
           <ChannelRow
             key={c.id}
@@ -118,7 +119,7 @@ export function ChannelSidebar() {
             name={c.name}
             active={activeChannel === c.id && !ui.getState().callView[session.id]}
             onClick={() => openText(c.id)}
-            onEdit={canManageChannel(myRole, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
+            onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
             unread={unread[c.id]}
             muted={mutedChannels.split(',').includes(c.id)}
             sessionMuted={sessionMuted}
@@ -128,7 +129,7 @@ export function ChannelSidebar() {
           />
         ))}
         <div className="h-3" />
-        <Category title="Voice channels" canAdd={canCreateChannel(myRole, 'VOICE', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'VOICE' })} />
+        <Category title="Voice channels" canAdd={canCreateChannel(meActor, 'VOICE', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'VOICE' })} />
         {voice.map((c) => {
           const occupants = view.voice[c.id] ?? [];
           return (
@@ -139,7 +140,7 @@ export function ChannelSidebar() {
                 active={callChannel === c.id}
                 onClick={() => openVoice(c.id)}
                 suffix={c.userLimit ? `${occupants.length}/${c.userLimit}` : undefined}
-                onEdit={canManageChannel(myRole, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
+                onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
               />
               {occupants.map((uid) => {
                 const m = view.members[uid];
@@ -160,7 +161,9 @@ export function ChannelSidebar() {
                       size={22}
                       speaking={callChannel === c.id && speaking.split(',').includes(uid)}
                     />
-                    <span className="min-w-0 flex-1 truncate">{memberName(view, uid)}</span>
+                    <span className="min-w-0 flex-1 truncate" style={memberColor(view, uid) ? { color: memberColor(view, uid)! } : undefined}>
+                      {memberName(view, uid)}
+                    </span>
                     {sharing && (
                       <span className="flex shrink-0 items-center gap-1 rounded bg-danger px-1 text-[10px] leading-4 font-bold text-white" title="Sharing their screen">
                         <MonitorUp size={11} /> LIVE

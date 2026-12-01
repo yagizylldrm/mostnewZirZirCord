@@ -13,6 +13,7 @@ import { clearAccessCache } from './sessions/access';
 import { gifRoutes } from './gifs/routes';
 import { messageRoutes } from './messages/routes';
 import { createRealtime } from './realtime/io';
+import { roleRoutes } from './sessions/roles';
 import { sessionRoutes } from './sessions/routes';
 import { stickerRoutes } from './stickers/routes';
 import { uploadRoutes } from './uploads/routes';
@@ -83,6 +84,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(sessionRoutes);
+  await app.register(roleRoutes);
   await app.register(channelRoutes);
   await app.register(messageRoutes);
   await app.register(gifRoutes);

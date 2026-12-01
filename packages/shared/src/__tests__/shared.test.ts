@@ -87,3 +87,43 @@ describe('reaction emoji', async () => {
     for (const e of ['a', 'lol', '1', '#', '', 'x👍', '<script>']) expect(ok(e), e).toBe(false);
   });
 });
+
+describe('custom roles', () => {
+  const roles = [
+    { id: 'helper', permissions: ['message.deleteAny', 'session.timeout'], position: 1 },
+    { id: 'vip', permissions: ['message.mentionEveryone'], position: 0 },
+  ];
+  const helper = { role: 'MEMBER' as const, roleIds: ['helper'], roles };
+  const vip = { role: 'MEMBER' as const, roleIds: ['vip'], roles };
+  const plain = { role: 'MEMBER' as const, roleIds: [], roles };
+  it('roles grant their permissions only', () => {
+    expect(can(helper, 'message.deleteAny')).toBe(true);
+    expect(can(helper, 'session.ban')).toBe(false);
+    expect(can(plain, 'message.deleteAny')).toBe(false);
+    expect(can({ role: 'MEMBER', roleIds: ['helper', 'vip'], roles }, 'message.mentionEveryone')).toBe(true);
+  });
+  it('owner-only actions stay owner-only even if a role lists them', () => {
+    const sneaky = { role: 'MEMBER' as const, roleIds: ['x'], roles: [{ id: 'x', permissions: ['session.delete', 'session.manageRoles'], position: 5 }] };
+    expect(can(sneaky, 'session.delete')).toBe(false);
+    expect(can(sneaky, 'session.manageRoles')).toBe(false);
+  });
+  it('only higher roles act on lower ones; mods outrank custom roles; nobody acts on the owner', () => {
+    expect(canModerate(helper, vip)).toBe(true);
+    expect(canModerate(vip, helper)).toBe(false);
+    expect(canModerate(helper, helper)).toBe(false);
+    expect(canModerate(vip, plain)).toBe(true);
+    expect(canModerate(plain, plain)).toBe(false);
+    expect(canModerate('MOD', helper)).toBe(true);
+    expect(canModerate(helper, 'MOD')).toBe(false);
+    expect(canModerate(helper, 'OWNER')).toBe(false);
+    expect(canModerate('OWNER', helper)).toBe(true);
+  });
+  it('role permissions open channel creation and @everyone', () => {
+    const s = { membersCanCreateText: false, membersCanCreateVoice: false };
+    const builder = { role: 'MEMBER' as const, roleIds: ['b'], roles: [{ id: 'b', permissions: ['channel.createVoice'], position: 0 }] };
+    expect(canCreateChannel(builder, 'VOICE', s)).toBe(true);
+    expect(canCreateChannel(builder, 'TEXT', s)).toBe(false);
+    expect(canMentionEveryone(vip, { membersCanMentionEveryone: false })).toBe(true);
+    expect(canMentionEveryone(plain, { membersCanMentionEveryone: false })).toBe(false);
+  });
+});

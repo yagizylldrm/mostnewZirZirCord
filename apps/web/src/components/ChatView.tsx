@@ -1,5 +1,5 @@
 import { QUICK_REACTIONS, can, formatPlainText, isJumboEmoji } from '@zirzircord/shared';
-import { type LocalMessage, memberName, mentionsToText, mediaLabel } from '@zirzircord/client-core';
+import { type LocalMessage, memberName, mentionsToText, mediaLabel, myActor, memberColor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { Clock, Copy, Hash, Pencil, Reply, SmilePlus, Trash2, Users } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -118,7 +118,7 @@ function MessageList({ sessionId, channelId, onReply }: { sessionId: string; cha
     if (el.scrollTop < 200 && cm?.hasMore && !cm.loading) zz.loadOlder(channelId).catch(() => {});
   };
 
-  const canDeleteAny = can(view?.myRole, 'message.deleteAny');
+  const canDeleteAny = can(myActor(view, meId), 'message.deleteAny');
 
   // Click a reply's quote: scroll to the original (loading older history if it isn't on screen yet) and flash it.
   const [flashId, setFlashId] = useState<string | null>(null);
@@ -206,6 +206,8 @@ function MessageRow(p: {
   const author = authorId ? view?.members[authorId] : undefined;
   const name = memberName(view, authorId);
   const roleColor = !authorId ? 'text-muted italic' : author?.role === 'OWNER' ? 'text-owner' : author?.role === 'MOD' ? 'text-mod' : 'text-fg';
+  // A coloured custom role wins over the built-in colours.
+  const customColor = memberColor(view, authorId);
   // Deleted users have no profile to open.
   const openProfile = (e: React.MouseEvent) =>
     authorId &&
@@ -296,7 +298,7 @@ function MessageRow(p: {
         )}
         {!p.grouped && (
           <div className="flex items-baseline gap-2">
-            <button onClick={openProfile} className={cx('font-semibold hover:underline', roleColor)}>
+            <button onClick={openProfile} className={cx('font-semibold hover:underline', roleColor)} style={customColor ? { color: customColor } : undefined}>
               {name}
             </button>
             <span className="text-xs text-faint">{formatTime(p.m.createdAt)}</span>

@@ -21,7 +21,7 @@ import { prisma } from '../lib/db';
 import { randomUUID } from 'node:crypto';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { setTimeoutUntil } from '../lib/spam';
-import { toMemberDTO, toPublicUser, toSessionDTO } from '../lib/serializers';
+import { toMemberDTO, toPublicUser, toSessionDTO, memberInclude } from '../lib/serializers';
 import { deleteKeys, presignGet, putObject } from '../lib/storage';
 import { consumeMediaUpload } from '../users/routes';
 import { kickFromSessionVoice, roomName, setMicAllowed } from '../voice/livekit';
@@ -39,7 +39,7 @@ export async function applyServerMute(app: App, sessionId: string, userId: strin
   const m = await prisma.sessionMember.update({
     where: { sessionId_userId: { sessionId, userId } },
     data: { serverMuted: muted },
-    include: { user: true },
+    include: memberInclude,
   });
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE' }, select: { id: true } });
   await Promise.all(voice.map((c) => setMicAllowed(roomName(sessionId, c.id), userId, !muted)));
@@ -62,14 +62,14 @@ export async function sessionRoutes(app: FastifyInstance) {
   /** Requires a role permission; returns the actor's membership. */
   async function requirePermission(sessionId: string, userId: string, action: Parameters<typeof can>[1]) {
     const m = await requireMember(sessionId, userId);
-    if (!can(m.role, action)) throw forbidden();
+    if (!can(m.actor, action)) throw forbidden();
     return m;
   }
 
   async function emitMember(sessionId: string, userId: string) {
     const m = await prisma.sessionMember.findUnique({
       where: { sessionId_userId: { sessionId, userId } },
-      include: { user: true },
+      include: memberInclude,
     });
     if (m) app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   }
@@ -162,11 +162,11 @@ export async function sessionRoutes(app: FastifyInstance) {
     const { id } = sid.parse(req.params);
     const body = updateSessionSchema.parse(req.body);
     const m = await requirePermission(id, req.auth.userId, 'session.editSettings');
-    if (body.gifRating !== undefined && body.gifRating !== m.session.gifRating && !can(m.role, 'session.gifRating')) {
+    if (body.gifRating !== undefined && body.gifRating !== m.session.gifRating && !can(m.actor, 'session.gifRating')) {
       throw forbidden('Only the owner can change the GIF rating');
     }
     if (body.isSet !== undefined && body.isSet !== m.session.isSet) {
-      if (!can(m.role, 'session.toggleSet')) throw forbidden('Only the owner can change this');
+      if (!can(m.actor, 'session.toggleSet')) throw forbidden('Only the owner can change this');
       const owner = await prisma.user.findUniqueOrThrow({ where: { id: m.session.ownerId } });
       if (body.isSet && owner.isGuest) throw forbidden('Create an account to make set sessions', 'account_required');
     }
@@ -265,7 +265,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const actor = await requirePermission(id, req.auth.userId, 'voice.serverMute');
     const target = await requireMember(id, userId).catch(() => null);
     if (!target) throw notFound('Member');
-    if (userId === req.auth.userId || !canModerate(actor.role, target.role)) throw forbidden('You cannot mute this member');
+    if (userId === req.auth.userId || !canModerate(actor.actor, target.actor)) throw forbidden('You cannot mute this member');
     await applyServerMute(app, id, userId, muted);
     return { ok: true };
   });
@@ -279,7 +279,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const actor = await requirePermission(id, req.auth.userId, 'session.timeout');
     const target = await requireMember(id, userId).catch(() => null);
     if (!target) throw notFound('Member');
-    if (userId === req.auth.userId || !canModerate(actor.role, target.role)) throw forbidden('You cannot time out this member');
+    if (userId === req.auth.userId || !canModerate(actor.actor, target.actor)) throw forbidden('You cannot time out this member');
     const m = await setTimeoutUntil(app.io, id, userId, minutes ? new Date(Date.now() + minutes * 60_000) : null);
     return { member: toMemberDTO(m) };
   });
@@ -343,7 +343,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const actor = await requirePermission(id, req.auth.userId, 'session.kick');
     const target = await requireMember(id, userId).catch(() => null);
     if (!target) throw notFound('Member');
-    if (!canModerate(actor.role, target.role)) throw forbidden('You cannot kick this member');
+    if (!canModerate(actor.actor, target.actor)) throw forbidden('You cannot kick this member');
     app.io.to(rooms.user(userId)).emit('session:removed', { sessionId: id, reason: 'kicked' });
     await kickFromSessionVoice(id, userId);
     await hub().leave(id, userId);
@@ -381,10 +381,8 @@ export async function sessionRoutes(app: FastifyInstance) {
         : null;
     if (!user) throw notFound('User');
     if (user.id === req.auth.userId) throw badRequest('You cannot ban yourself');
-    const targetMember = await prisma.sessionMember.findUnique({
-      where: { sessionId_userId: { sessionId: id, userId: user.id } },
-    });
-    if (!canModerate(actor.role, targetMember?.role ?? null)) throw forbidden('You cannot ban this member');
+    const targetMember = await requireMember(id, user.id).catch(() => null);
+    if (!canModerate(actor.actor, targetMember?.actor ?? { role: 'MEMBER' })) throw forbidden('You cannot ban this member');
 
     const devices = await prisma.refreshToken.findMany({ where: { userId: user.id }, select: { deviceHash: true } });
     const deviceHashes = [...new Set(devices.map((d) => d.deviceHash))];

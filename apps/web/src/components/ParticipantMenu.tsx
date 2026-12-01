@@ -1,5 +1,5 @@
 import { can, canModerate } from '@zirzircord/shared';
-import { MAX_USER_VOLUME, type CallParticipant } from '@zirzircord/client-core';
+import { MAX_USER_VOLUME, type CallParticipant, myActor, actorOf } from '@zirzircord/client-core';
 import { Volume2, VolumeX } from 'lucide-react';
 import { useState } from 'react';
 import { call, useApp, useCall, zz } from '../lib/zz';
@@ -14,7 +14,8 @@ export function ParticipantMenu({ sessionId, userId, channelId, onDone }: { sess
   const p = useCall((c) => (c.channelId === channelId ? c.participants.find((x) => x.id === userId) : undefined)) as CallParticipant | undefined;
   const [savedVolume, setSavedVolume] = useState(() => call.getUserVolume(userId));
   const member = view?.members[userId];
-  const canMod = !!view && canModerate(view.myRole, member?.role) && can(view.myRole, 'voice.serverMute') && userId !== zz.state.me?.id;
+  const me = myActor(view, zz.state.me?.id);
+  const canMod = !!view && canModerate(me, actorOf(view, userId)) && can(me, 'voice.serverMute') && userId !== zz.state.me?.id;
   const volume = p ? p.volume : savedVolume;
 
   return (

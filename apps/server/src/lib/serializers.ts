@@ -1,6 +1,6 @@
-import type { Attachment, Channel, Message, Reaction, Session, SessionMember, Sticker, User } from '@prisma/client';
+import type { Attachment, Channel, Message, Reaction, Session, SessionMember, SessionRole, Sticker, User } from '@prisma/client';
 import { createHash } from 'node:crypto';
-import type { AttachmentDTO, ChannelDTO, GifDTO, MemberDTO, MessageDTO, PublicUser, ReactionDTO, SelfUser, SessionDTO, StickerDTO } from '@zirzircord/shared';
+import type { AttachmentDTO, ChannelDTO, GifDTO, MemberDTO, RoleDTO, SessionAction, MessageDTO, PublicUser, ReactionDTO, SelfUser, SessionDTO, StickerDTO } from '@zirzircord/shared';
 import { env } from '../env';
 import { presignGet } from './storage';
 
@@ -61,7 +61,14 @@ export function toSessionDTO(s: Session): SessionDTO {
   };
 }
 
-export function toMemberDTO(m: SessionMember & { user: User }): MemberDTO {
+/** Include for member queries that end up in toMemberDTO (keeps roleIds in every member:upsert). */
+export const memberInclude = { user: true, memberRoles: { select: { roleId: true } } } as const;
+
+export function toRoleDTO(r: SessionRole): RoleDTO {
+  return { id: r.id, name: r.name, color: r.color, permissions: r.permissions as SessionAction[], position: r.position };
+}
+
+export function toMemberDTO(m: SessionMember & { user: User; memberRoles?: { roleId: string }[] }): MemberDTO {
   return {
     user: toPublicUser(m.user),
     role: m.role,
@@ -69,6 +76,7 @@ export function toMemberDTO(m: SessionMember & { user: User }): MemberDTO {
     firstVisitedAt: m.firstVisitedAt.toISOString(),
     serverMuted: m.serverMuted,
     timeoutUntil: m.timeoutUntil && m.timeoutUntil.getTime() > Date.now() ? m.timeoutUntil.toISOString() : null,
+    roleIds: m.memberRoles?.map((r) => r.roleId) ?? [],
   };
 }
 

@@ -405,6 +405,7 @@ export class ZirZirClient {
     socket.on('voice:state', ({ sessionId, channelId, participants }) =>
       updateView(sessionId, (v) => ({ voice: { ...v.voice, [channelId]: participants } })),
     );
+    socket.on('roles:updated', ({ sessionId, roles }) => updateView(sessionId, () => ({ roles })));
     socket.on('voice:screens', ({ sessionId, channelId, sharers }) =>
       updateView(sessionId, (v) => ({ screens: { ...v.screens, [channelId]: sharers } })),
     );
@@ -487,6 +488,7 @@ export class ZirZirClient {
         session: snap.session,
         myRole: snap.myRole,
         members: Object.fromEntries(snap.members.map((m) => [m.user.id, m])),
+        roles: snap.roles ?? [],
         channels: sortChannels(snap.channels),
         presence: snap.presence,
         voice: snap.voice,

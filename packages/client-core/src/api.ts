@@ -12,6 +12,7 @@ import type {
   NotifySettingsInput,
   PublicUser,
   ReactionDTO,
+  RoleDTO,
   SelfUser,
   SendMessageInput,
   SessionDTO,
@@ -328,6 +329,23 @@ export class ApiClient {
   }
   addMod(id: string, publicId: string) {
     return this.request('POST', `/sessions/${id}/mods`, { publicId });
+  }
+  // ---------------------------------------------------------------- roles (owner)
+  async createRole(sessionId: string, input: { name: string; color?: string | null; permissions?: string[] }) {
+    return this.request<{ role: RoleDTO; roles: RoleDTO[] }>('POST', `/sessions/${sessionId}/roles`, input);
+  }
+  async updateRole(roleId: string, input: { name?: string; color?: string | null; permissions?: string[] }) {
+    return this.request<{ role: RoleDTO; roles: RoleDTO[] }>('PATCH', `/roles/${roleId}`, input);
+  }
+  deleteRole(roleId: string) {
+    return this.request<{ roles: RoleDTO[] }>('DELETE', `/roles/${roleId}`);
+  }
+  /** Role ids, highest first. */
+  orderRoles(sessionId: string, roleIds: string[]) {
+    return this.request<{ roles: RoleDTO[] }>('PUT', `/sessions/${sessionId}/roles/order`, { roleIds });
+  }
+  async setMemberRoles(sessionId: string, userId: string, roleIds: string[]) {
+    return (await this.request<{ member: MemberDTO }>('PUT', `/sessions/${sessionId}/members/${userId}/roles`, { roleIds })).member;
   }
   removeMod(id: string, userId: string) {
     return this.request('DELETE', `/sessions/${id}/mods/${userId}`);

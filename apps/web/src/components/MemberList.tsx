@@ -1,4 +1,4 @@
-import { listedMembers, memberName } from '@zirzircord/client-core';
+import { listedMembers, memberName, memberColor } from '@zirzircord/client-core';
 import { Clock, Crown, MicOff } from 'lucide-react';
 import { ui, useApp } from '../lib/zz';
 import { Avatar, RoleBadge, cx } from './ui';
@@ -23,7 +23,10 @@ export function MemberList() {
         <Avatar name={memberName(view, m.user.id)} url={m.user.avatarUrl} staticUrl={m.user.avatarStaticUrl} size={32} status={present ? m.user.status : null} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className={cx('truncate text-sm font-medium', m.role === 'OWNER' ? 'text-owner' : m.role === 'MOD' ? 'text-mod' : '')}>
+            <span
+              className={cx('truncate text-sm font-medium', m.role === 'OWNER' ? 'text-owner' : m.role === 'MOD' ? 'text-mod' : '')}
+              style={memberColor(view, m.user.id) ? { color: memberColor(view, m.user.id)! } : undefined}
+            >
               {memberName(view, m.user.id)}
             </span>
             {isHost && <Crown size={14} className="shrink-0 text-brand-2" aria-label="Host" />}

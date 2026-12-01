@@ -3,6 +3,7 @@ import type {
   MemberDTO,
   MessageDTO,
   ReactionDTO,
+  RoleDTO,
   PresenceState,
   PublicUser,
   SessionDTO,
@@ -19,6 +20,8 @@ export interface ServerToClientEvents {
   'presence:update': (p: PresenceState) => void;
   'member:upsert': (p: { sessionId: string; member: MemberDTO }) => void;
   'member:removed': (p: { sessionId: string; userId: string }) => void;
+  /** The owner created, edited, reordered or deleted custom roles (full list, highest first). */
+  'roles:updated': (p: { sessionId: string; roles: RoleDTO[] }) => void;
   /** Sent to the affected user only. */
   'session:removed': (p: { sessionId: string; reason: 'kicked' | 'banned' }) => void;
   'channel:upsert': (c: ChannelDTO) => void;

@@ -10,10 +10,10 @@ import { env } from '../env';
 import { prisma } from '../lib/db';
 import { forbidden, notFound } from '../lib/errors';
 import { redis, withLock } from '../lib/redis';
-import { toChannelDTO, toMemberDTO, toSessionDTO } from '../lib/serializers';
+import { memberInclude, toChannelDTO, toMemberDTO, toRoleDTO, toSessionDTO } from '../lib/serializers';
 import { deleteKeys, deletePrefix } from '../lib/storage';
 import { deleteRoom, roomName } from '../voice/livekit';
-import { clearAccessCache, isSessionBanned } from './access';
+import { clearAccessCache, getSessionRoles, isSessionBanned } from './access';
 
 export interface SocketData {
   userId: string;
@@ -170,7 +170,7 @@ export class SessionHub {
       const [channels, bans, members, mutes] = await Promise.all([
         prisma.channel.findMany({ where: { sessionId }, orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] }),
         prisma.channelBan.findMany({ where: { userId, channel: { sessionId } }, select: { channelId: true } }),
-        prisma.sessionMember.findMany({ where: { sessionId }, include: { user: true } }),
+        prisma.sessionMember.findMany({ where: { sessionId }, include: memberInclude }),
         prisma.channelMute.findMany({ where: { userId, channel: { sessionId } } }),
       ]);
       const banned = new Set(bans.map((b) => b.channelId));
@@ -191,6 +191,7 @@ export class SessionHub {
         session: toSessionDTO(session),
         myRole: member.role,
         members: members.map(toMemberDTO),
+        roles: (await getSessionRoles(sessionId)).map(toRoleDTO),
         channels: visible.map(toChannelDTO),
         presence,
         voice: await this.getVoiceState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),

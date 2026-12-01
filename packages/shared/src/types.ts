@@ -1,3 +1,4 @@
+import type { SessionAction } from './permissions';
 import type { AttachmentKind, AudioPreset, ChannelType, GifRating, NotifyLevel, Role, SessionState, UserStatus } from './constants';
 
 /** What everyone else can see about a user. Never contains email or IP. */
@@ -67,6 +68,18 @@ export interface MemberDTO {
   serverMuted: boolean;
   /** Timed out (spam or by a moderator) until this ISO date: can read, can't send or react. */
   timeoutUntil: string | null;
+  /** Custom roles this member holds (see SessionSnapshot.roles). */
+  roleIds: string[];
+}
+
+/** A custom role made by the session owner. Higher `position` = higher in the list (outranks lower ones). */
+export interface RoleDTO {
+  id: string;
+  name: string;
+  /** #rrggbb, or null for no colour. */
+  color: string | null;
+  permissions: SessionAction[];
+  position: number;
 }
 
 export interface PresenceEntry {
@@ -163,6 +176,8 @@ export interface SessionSnapshot {
   session: SessionDTO;
   myRole: Role;
   members: MemberDTO[];
+  /** Custom roles, highest first. */
+  roles: RoleDTO[];
   channels: ChannelDTO[];
   presence: PresenceState;
   voice: Record<string, string[]>;
