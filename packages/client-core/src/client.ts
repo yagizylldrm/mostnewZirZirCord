@@ -9,22 +9,19 @@ import type {
   SessionSnapshot,
   UpdateProfileInput,
   GifDTO,
+  NotificationDTO,
+  NotifyLevel,
 } from '@zirzircord/shared';
 import { ApiClient, ApiError, type MediaPurpose, putWithProgress } from './api';
-import { SLEEP, formatPlainText } from '@zirzircord/shared';
+import { SLEEP } from '@zirzircord/shared';
 import type { PlatformConfig } from './platform';
 import { randomId } from './platform';
 import {
   createAppStore,
-  isChannelMuted,
-  isSessionMuted,
-  memberName,
-  mentionsToText,
   type AppState,
   type LocalMessage,
   type SessionView,
   sortChannels,
-  mediaLabel,
 } from './store';
 
 export interface OutgoingFile {
@@ -41,17 +38,8 @@ export interface OutgoingFile {
 const K_OPEN = 'zz.openSessions';
 const K_ACTIVE = 'zz.activeSession';
 
-/** What the platform needs to show a notification (desktop/browser/in-app). */
-export interface IncomingNotification {
-  sessionId: string;
-  channelId: string;
-  sessionName: string;
-  channelName: string;
-  authorName: string;
-  authorAvatarUrl: string | null;
-  text: string;
-  isMention: boolean;
-}
+/** What the platform needs to show a notification (desktop/browser/in-app). The server decides who gets one. */
+export type IncomingNotification = NotificationDTO;
 
 export function guessKind(mime: string): AttachmentKind {
   if (mime.startsWith('image/')) return 'IMAGE';
@@ -301,6 +289,7 @@ export class ZirZirClient {
 
     socket.on('connect', () => {
       this.set({ connected: true });
+      if (!this.notifyLocally) socket.emit('client:state', { notifyLocally: false });
       // Re-enter every open session (refreshes snapshots after reconnects).
       for (const sid of Object.keys(this.state.sessions)) this.enterSession(sid, { quiet: true, activate: false });
     });
@@ -392,6 +381,14 @@ export class ZirZirClient {
       this.upsertMessage(m);
     });
     socket.on('message:updated', (m) => this.upsertMessage(m, true));
+    // The server decided I should hear about this (my levels, mutes…). This device shows it unless
+    // I'm looking at that channel right now, or this app said it can't (mobile in the background → push).
+    socket.on('notify', (n) => {
+      if (!this.notifyLocally) return;
+      if (this.viewing.channelId === n.channelId && this.viewing.focused) return;
+      this.onSound(n.isMention ? 'mention' : 'message');
+      this.onNotify(n);
+    });
     socket.on('reaction:update', ({ channelId, messageId, reactions }) => this.patchMessage(channelId, messageId, { reactions }));
     socket.on('message:deleted', ({ channelId, messageId }) =>
       this.set((s) => {
@@ -404,6 +401,10 @@ export class ZirZirClient {
     );
     socket.on('voice:state', ({ sessionId, channelId, participants }) =>
       updateView(sessionId, (v) => ({ voice: { ...v.voice, [channelId]: participants } })),
+    );
+    socket.on('roles:updated', ({ sessionId, roles }) => updateView(sessionId, () => ({ roles })));
+    socket.on('voice:screens', ({ sessionId, channelId, sharers }) =>
+      updateView(sessionId, (v) => ({ screens: { ...v.screens, [channelId]: sharers } })),
     );
     socket.on('user:updated', (user) => {
       this.set((s) => {
@@ -484,9 +485,11 @@ export class ZirZirClient {
         session: snap.session,
         myRole: snap.myRole,
         members: Object.fromEntries(snap.members.map((m) => [m.user.id, m])),
+        roles: snap.roles ?? [],
         channels: sortChannels(snap.channels),
         presence: snap.presence,
         voice: snap.voice,
+        screens: snap.screens ?? {},
       };
       this.set((s) => {
         const current = s.activeChannel[sessionId];
@@ -496,6 +499,7 @@ export class ZirZirClient {
           sessions: { ...s.sessions, [sessionId]: view },
           notify: { ...s.notify, [sessionId]: snap.notify },
           channelMutes: { ...s.channelMutes, [sessionId]: snap.channelMutes },
+          channelNotify: { ...s.channelNotify, [sessionId]: snap.channelNotify ?? {} },
           activeChannel: stillThere || !firstText ? s.activeChannel : { ...s.activeChannel, [sessionId]: firstText },
         };
       });
@@ -545,37 +549,39 @@ export class ZirZirClient {
     if (!me || m.authorId === me.id) return;
     const sessionId = Object.keys(this.state.sessions).find((sid) => this.state.sessions[sid].channels.some((c) => c.id === m.channelId));
     if (!sessionId) return;
-    const view = this.state.sessions[sessionId];
     const isMention = m.mentions.includes(me.id) || m.mentionsEveryone;
     if (this.viewing.channelId === m.channelId && this.viewing.focused) return;
-
+    // Unread badges only; whether to notify is decided by the server ('notify' event).
     this.set((s) => {
       const u = s.unread[m.channelId] ?? { count: 0, mentions: 0 };
       return { unread: { ...s.unread, [m.channelId]: { count: u.count + 1, mentions: u.mentions + (isMention ? 1 : 0) } } };
     });
+  }
 
-    const st = this.state;
-    const level = st.notify[sessionId]?.level ?? 'ALL';
-    if (isSessionMuted(st, sessionId) || isChannelMuted(st, sessionId, m.channelId) || level === 'NONE') return;
-    if (level === 'MENTIONS' && !isMention) return;
-    this.onSound(isMention ? 'mention' : 'message');
-    const author = m.authorId ? view.members[m.authorId] : undefined;
-    const text = m.content
-      ? formatPlainText(mentionsToText(m.content, view))
-      : m.gif
-        ? 'sent a GIF'
-        : m.attachments[0]?.kind === 'STICKER'
-          ? 'sent a sticker'
-          : mediaLabel(m);
-    this.onNotify({
-      sessionId,
-      channelId: m.channelId,
-      sessionName: view.session.name,
-      channelName: view.channels.find((c) => c.id === m.channelId)?.name ?? '',
-      authorName: memberName(view, m.authorId),
-      authorAvatarUrl: author?.user.avatarStaticUrl ?? null,
-      text,
-      isMention,
+  /** Opens the chat a notification is about (entering the session first if needed). */
+  async openFromNotification(sessionId: string, channelId: string) {
+    if (!this.state.sessions[sessionId]) await this.enterSession(sessionId);
+    if (!this.state.sessions[sessionId]) return; // no longer a member
+    this.setActiveSession(sessionId);
+    this.setActiveChannel(sessionId, channelId);
+  }
+
+  /** Whether this device shows notifications itself (mobile apps say false in the background, so they get push instead). */
+  private notifyLocally = true;
+  setNotifyLocally(on: boolean) {
+    if (this.notifyLocally === on) return;
+    this.notifyLocally = on;
+    this.socket?.emit('client:state', { notifyLocally: on });
+  }
+
+  /** My notification level for one channel; null = follow the session setting. */
+  async setChannelNotify(sessionId: string, channelId: string, level: NotifyLevel | null) {
+    await this.api.setChannelNotify(channelId, level);
+    this.set((s) => {
+      const levels = { ...s.channelNotify[sessionId] };
+      if (level === null) delete levels[channelId];
+      else levels[channelId] = level;
+      return { channelNotify: { ...s.channelNotify, [sessionId]: levels } };
     });
   }
 

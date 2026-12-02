@@ -13,10 +13,17 @@ export interface DesktopBridge {
   apiUrl?: string;
   onScreenPickerRequest(cb: (sources: ScreenSource[]) => void): () => void;
   chooseScreenSource(id: string | null, withAudio: boolean): void;
-  setPttKey(code: string | null): void;
+  /** Registers the global push-to-talk key (null releases it). Tauri resolves false when the system refuses it. */
+  setPttKey(code: string | null): Promise<boolean> | void;
   onPtt(cb: (pressed: boolean) => void): () => void;
   onDeepLink(cb: (code: string) => void): () => void;
   setBadge(count: number): void;
+  /** Native notifications (Tauri). Without it the web Notification API is used. */
+  notifications?: {
+    permission(): Promise<'granted' | 'denied' | 'default'>;
+    request(): Promise<boolean>;
+    show(title: string, body: string): void;
+  };
 }
 
 /** Minimal shape of `window.__TAURI__` (enabled via `withGlobalTauri`). */
@@ -50,10 +57,18 @@ function createTauriBridge(t: TauriGlobal): DesktopBridge {
     // Screen sharing has no native picker in the Tauri shell yet.
     onScreenPickerRequest: () => () => {},
     chooseScreenSource: () => {},
-    setPttKey: (code) => call('set_ptt_key', { code }),
+    setPttKey: (code) => t.core.invoke('set_ptt_key', { code }).then((ok) => ok !== false),
     onPtt: (cb) => on<boolean>('ptt', cb),
     onDeepLink: (cb) => on<string>('deep-link', cb),
     setBadge: (count) => call('set_badge', { count: Math.max(0, Math.floor(count)) }),
+    notifications: {
+      permission: async () => {
+        const granted = await t.core.invoke('plugin:notification|is_permission_granted').catch(() => null);
+        return granted === true ? 'granted' : granted === false ? 'denied' : 'default';
+      },
+      request: async () => (await t.core.invoke('plugin:notification|request_permission').catch(() => 'denied')) === 'granted',
+      show: (title, body) => call('plugin:notification|notify', { options: { title, body } }),
+    },
   };
 }
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ROLE_PERMISSION_ACTIONS } from './permissions';
 import { nameProblem } from './names';
 import { ATTACHMENT_KINDS, AUDIO_PRESETS, LIMITS, NOTIFY_LEVELS, PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_MIMES, GIF_RATINGS, STATUSES, TIMEOUT_MINUTES } from './constants';
 
@@ -70,6 +71,9 @@ export const notifySettingsSchema = z.object({
 export const channelMuteSchema = z.object({
   mutedUntil: z.iso.datetime().nullable(),
 });
+
+/** Per-channel notification level; null = follow the session setting. */
+export const channelNotifySchema = z.object({ level: z.enum(NOTIFY_LEVELS).nullable() });
 
 export const serverMuteSchema = z.object({ muted: z.boolean() });
 
@@ -185,3 +189,19 @@ export type CreateUploadInput = z.infer<typeof createUploadSchema>;
 export type MediaUploadInput = z.infer<typeof mediaUploadSchema>;
 export type TimeoutInput = z.infer<typeof timeoutSchema>;
 export type NotifySettingsInput = z.infer<typeof notifySettingsSchema>;
+
+const roleColor = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/)
+  .nullable();
+const rolePermissions = z.array(z.enum(ROLE_PERMISSION_ACTIONS as [string, ...string[]])).max(ROLE_PERMISSION_ACTIONS.length);
+
+export const createRoleSchema = z.object({
+  name: z.string().trim().min(1).max(32),
+  color: roleColor.default(null),
+  permissions: rolePermissions.default([]),
+});
+export const updateRoleSchema = createRoleSchema.partial();
+/** Role ids, highest first. */
+export const roleOrderSchema = z.object({ roleIds: z.array(z.string().uuid()).max(100) });
+export const memberRolesSchema = z.object({ roleIds: z.array(z.string().uuid()).max(100) });

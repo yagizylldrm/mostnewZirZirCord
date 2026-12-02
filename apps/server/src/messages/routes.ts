@@ -6,6 +6,7 @@ import { prisma } from '../lib/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { toMessageDTO, toReactionDTOs } from '../lib/serializers';
 import { getGif } from '../lib/giphy';
+import { notifyNewMessage } from '../notify';
 import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spam';
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
@@ -21,12 +22,12 @@ const THUMBNAIL_MAX_BYTES = 25 * 1024 * 1024;
  * Resolves mention tokens: keeps only real session members, and honours
  * @everyone only for people allowed to use it (otherwise it's neutralised).
  */
-async function resolveMentions(content: string, sessionId: string, role: Parameters<typeof canMentionEveryone>[0], session: { membersCanMentionEveryone: boolean }) {
+async function resolveMentions(content: string, sessionId: string, actor: Parameters<typeof canMentionEveryone>[0], session: { membersCanMentionEveryone: boolean }) {
   const { userIds, everyone } = parseMentions(content);
   const members = userIds.length
     ? await prisma.sessionMember.findMany({ where: { sessionId, userId: { in: userIds } }, select: { userId: true } })
     : [];
-  const allowedEveryone = everyone && canMentionEveryone(role, session);
+  const allowedEveryone = everyone && canMentionEveryone(actor, session);
   return {
     content: everyone && !allowedEveryone ? neutralizeEveryone(content) : content,
     mentions: members.map((m) => m.userId),
@@ -103,7 +104,7 @@ export async function messageRoutes(app: FastifyInstance) {
   app.post('/channels/:id/messages', { ...auth, config: { rateLimit: { max: 30, timeWindow: '10 seconds' } } }, async (req) => {
     const { id } = cid.parse(req.params);
     const body = sendMessageSchema.parse(req.body);
-    const { channel, session, member } = await requireChannelAccess(id, req.auth.userId);
+    const { channel, session, member, actor } = await requireChannelAccess(id, req.auth.userId);
     if (channel.type !== 'TEXT') throw badRequest('Not a text channel');
     if (session.state !== 'ACTIVE') throw forbidden('Session is not active');
     assertNotTimedOut(member);
@@ -114,7 +115,7 @@ export async function messageRoutes(app: FastifyInstance) {
     const [uploads, stickerAtt, resolved, gif] = await Promise.all([
       validateUploads(body.attachmentIds, req.auth.userId, session.id),
       body.stickerId ? copyStickerIntoSession(body.stickerId, req.auth.userId, session.id) : Promise.resolve(null),
-      resolveMentions(body.content, session.id, member.role, session),
+      resolveMentions(body.content, session.id, actor, session),
       body.gifId ? getGif(body.gifId, session.gifRating) : Promise.resolve(null),
       body.replyToId
         ? prisma.message.findUnique({ where: { id: body.replyToId }, select: { channelId: true } }).then((r) => {
@@ -149,6 +150,7 @@ export async function messageRoutes(app: FastifyInstance) {
     }
     const dto = { ...(await toMessageDTO({ ...msg, attachments })), nonce: body.nonce };
     app.io.to(rooms.channel(id)).emit('message:new', dto);
+    void notifyNewMessage(app.io, dto, session, channel).catch((err) => req.log.warn({ err }, 'notify failed'));
     // Keeps set sessions awake (at most one write per hour per session).
     void prisma.session
       .updateMany({ where: { id: session.id, lastActiveAt: { lt: new Date(Date.now() - ACTIVITY_BUMP_MS) } }, data: { lastActiveAt: new Date() } })
@@ -187,10 +189,10 @@ export async function messageRoutes(app: FastifyInstance) {
     const body = editMessageSchema.parse(req.body);
     const msg = await prisma.message.findUnique({ where: { id } });
     if (!msg) throw notFound('Message');
-    const { session, member } = await requireChannelAccess(msg.channelId, req.auth.userId);
+    const { session, member, actor } = await requireChannelAccess(msg.channelId, req.auth.userId);
     if (msg.authorId !== req.auth.userId) throw forbidden('You can only edit your own messages');
     assertNotTimedOut(member);
-    const resolved = await resolveMentions(body.content, session.id, member.role, session);
+    const resolved = await resolveMentions(body.content, session.id, actor, session);
     const updated = await prisma.message.update({
       where: { id },
       data: { content: resolved.content, mentions: resolved.mentions, mentionsEveryone: resolved.mentionsEveryone, editedAt: new Date() },
@@ -205,8 +207,8 @@ export async function messageRoutes(app: FastifyInstance) {
     const { id } = cid.parse(req.params);
     const msg = await prisma.message.findUnique({ where: { id }, include });
     if (!msg) throw notFound('Message');
-    const { member } = await requireChannelAccess(msg.channelId, req.auth.userId);
-    if (msg.authorId !== req.auth.userId && !can(member.role, 'message.deleteAny')) throw forbidden();
+    const { actor } = await requireChannelAccess(msg.channelId, req.auth.userId);
+    if (msg.authorId !== req.auth.userId && !can(actor, 'message.deleteAny')) throw forbidden();
     await prisma.message.delete({ where: { id } });
     await deleteKeys(msg.attachments.flatMap((a) => [a.storageKey, a.thumbnailKey].filter(Boolean) as string[])).catch(() => {});
     app.io.to(rooms.channel(msg.channelId)).emit('message:deleted', { channelId: msg.channelId, messageId: id });

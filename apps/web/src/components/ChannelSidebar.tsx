@@ -1,15 +1,16 @@
-import { canCreateChannel, canManageChannel, can, formatSessionCode } from '@zirzircord/shared';
-import { isChannelMuted, isSessionMuted, memberName } from '@zirzircord/client-core';
-import { Bell, BellOff, ChevronDown, Copy, Hash, LogOut, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, canCreateChannel, canManageChannel, can, formatSessionCode } from '@zirzircord/shared';
+import { isChannelMuted, isSessionMuted, memberName, myActor, memberColor } from '@zirzircord/client-core';
+import { Bell, BellOff, Check, ChevronDown, Copy, Hash, LogOut, MonitorUp, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
 import { useState } from 'react';
 import { copyText } from '../lib/format';
 import { call, openModal, ui, useApp, useCall, zz } from '../lib/zz';
 import { UserPanel } from './UserPanel';
 import { Avatar, cx } from './ui';
+import { ParticipantMenu } from './ParticipantMenu';
 import { SessionPicture } from './SessionPicture';
 
 export function ChannelSidebar() {
-  const { view, activeChannel, me, unread, mutedChannels, sessionMuted } = useApp((s) => {
+  const { view, activeChannel, me, unread, mutedChannels, sessionMuted, channelLevels, sessionLevel } = useApp((s) => {
     const sid = s.activeSessionId!;
     const view = s.sessions[sid];
     return {
@@ -20,16 +21,23 @@ export function ChannelSidebar() {
       // join into a string so the selector stays shallow-stable
       mutedChannels: (view?.channels ?? []).filter((c) => isChannelMuted(s, sid, c.id)).map((c) => c.id).join(','),
       sessionMuted: isSessionMuted(s, sid),
+      channelLevels: s.channelNotify[sid],
+      sessionLevel: s.notify[sid]?.level ?? 'ALL',
     };
   });
-  const { callChannel, speaking } = useCall((c) => ({
+  const { callChannel, speaking, localSharers } = useCall((c) => ({
     callChannel: c.channelId,
     speaking: c.participants.filter((p) => p.speaking).map((p) => p.id).join(','),
+    localSharers: c.participants.filter((p) => p.screenSharing).map((p) => p.id).join(','),
   }));
   const [menu, setMenu] = useState(false);
+  // Volume / moderation popover for someone in a voice channel.
+  const [notifyMenu, setNotifyMenu] = useState<{ channelId: string; x: number; y: number } | null>(null);
+  const [voiceMenu, setVoiceMenu] = useState<{ userId: string; channelId: string; x: number; y: number } | null>(null);
   if (!view) return null;
   const { session, myRole, channels, presence } = view;
-  const isMod = can(myRole, 'session.editSettings');
+  const meActor = myActor(view, me.id);
+  const isMod = can(meActor, 'session.editSettings');
   const text = channels.filter((c) => c.type === 'TEXT');
   const voice = channels.filter((c) => c.type === 'VOICE');
   const hostName = presence.hostId ? memberName(view, presence.hostId) : '—';
@@ -106,7 +114,7 @@ export function ChannelSidebar() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-3">
-        <Category title="Text channels" canAdd={canCreateChannel(myRole, 'TEXT', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'TEXT' })} />
+        <Category title="Text channels" canAdd={canCreateChannel(meActor, 'TEXT', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'TEXT' })} />
         {text.map((c) => (
           <ChannelRow
             key={c.id}
@@ -114,17 +122,16 @@ export function ChannelSidebar() {
             name={c.name}
             active={activeChannel === c.id && !ui.getState().callView[session.id]}
             onClick={() => openText(c.id)}
-            onEdit={canManageChannel(myRole, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
+            onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
             unread={unread[c.id]}
             muted={mutedChannels.split(',').includes(c.id)}
             sessionMuted={sessionMuted}
-            onToggleMute={() =>
-              zz.attempt(() => zz.setChannelMute(session.id, c.id, mutedChannels.split(',').includes(c.id) ? 'unmute' : null))
-            }
+            customLevel={!!channelLevels?.[c.id]}
+            onNotifyMenu={(e) => setNotifyMenu({ channelId: c.id, x: e.clientX, y: e.clientY })}
           />
         ))}
         <div className="h-3" />
-        <Category title="Voice channels" canAdd={canCreateChannel(myRole, 'VOICE', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'VOICE' })} />
+        <Category title="Voice channels" canAdd={canCreateChannel(meActor, 'VOICE', session)} onAdd={() => openModal({ type: 'createChannel', channelType: 'VOICE' })} />
         {voice.map((c) => {
           const occupants = view.voice[c.id] ?? [];
           return (
@@ -135,20 +142,36 @@ export function ChannelSidebar() {
                 active={callChannel === c.id}
                 onClick={() => openVoice(c.id)}
                 suffix={c.userLimit ? `${occupants.length}/${c.userLimit}` : undefined}
-                onEdit={canManageChannel(myRole, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
+                onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
               />
               {occupants.map((uid) => {
                 const m = view.members[uid];
+                const isMe = uid === me.id;
+                // People in my call: live from LiveKit; elsewhere: what the server reports.
+                const sharing = callChannel === c.id ? localSharers.split(',').includes(uid) : (view.screens?.[c.id] ?? []).includes(uid);
                 return (
-                  <div key={uid} className="flex items-center gap-2 py-1 pr-2 pl-8 text-sm text-muted">
+                  <button
+                    key={uid}
+                    disabled={isMe}
+                    onClick={(e) => setVoiceMenu({ userId: uid, channelId: c.id, x: e.clientX, y: e.clientY })}
+                    title={isMe ? undefined : 'Volume and options'}
+                    className="flex w-full items-center gap-2 rounded py-1 pr-2 pl-8 text-left text-sm text-muted enabled:hover:bg-hover enabled:hover:text-fg"
+                  >
                     <Avatar
                       name={memberName(view, uid)}
                       url={m?.user.avatarUrl} staticUrl={m?.user.avatarStaticUrl}
                       size={22}
                       speaking={callChannel === c.id && speaking.split(',').includes(uid)}
                     />
-                    <span className="truncate">{memberName(view, uid)}</span>
-                  </div>
+                    <span className="min-w-0 flex-1 truncate" style={memberColor(view, uid) ? { color: memberColor(view, uid)! } : undefined}>
+                      {memberName(view, uid)}
+                    </span>
+                    {sharing && (
+                      <span className="flex shrink-0 items-center gap-1 rounded bg-danger px-1 text-[10px] leading-4 font-bold text-white" title="Sharing their screen">
+                        <MonitorUp size={11} /> LIVE
+                      </span>
+                    )}
+                  </button>
                 );
               })}
             </div>
@@ -156,6 +179,58 @@ export function ChannelSidebar() {
         })}
       </div>
       <UserPanel />
+      {notifyMenu && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setNotifyMenu(null)} />
+          <div
+            className="fixed z-50 w-64 space-y-0.5 rounded-lg bg-elev p-1.5 text-sm shadow-xl"
+            style={{ left: Math.min(notifyMenu.x, window.innerWidth - 272), top: Math.min(notifyMenu.y, window.innerHeight - 300) }}
+            role="menu"
+            aria-label="Channel notifications"
+          >
+            <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-bold tracking-wide text-muted uppercase">Notify me about</div>
+            {([null, ...NOTIFY_LEVELS] as (NotifyLevel | null)[]).map((lvl) => {
+              const current = channelLevels?.[notifyMenu.channelId] ?? null;
+              return (
+                <button
+                  key={lvl ?? 'default'}
+                  role="menuitemradio"
+                  aria-checked={current === lvl}
+                  onClick={() => (setNotifyMenu(null), zz.attempt(() => zz.setChannelNotify(session.id, notifyMenu.channelId, lvl)))}
+                  className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <span>
+                    {lvl ? NOTIFY_LEVEL_INFO[lvl].title : 'Session default'}
+                    {!lvl && <span className="block text-[11px] text-muted">{NOTIFY_LEVEL_INFO[sessionLevel].title}</span>}
+                  </span>
+                  {current === lvl && <Check size={14} className="text-brand" />}
+                </button>
+              );
+            })}
+            <div className="my-1 border-t border-line" />
+            <button
+              role="menuitem"
+              onClick={() => {
+                const muted = mutedChannels.split(',').includes(notifyMenu.channelId);
+                setNotifyMenu(null);
+                zz.attempt(() => zz.setChannelMute(session.id, notifyMenu.channelId, muted ? 'unmute' : null));
+              }}
+              className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-hover"
+            >
+              {mutedChannels.split(',').includes(notifyMenu.channelId) ? <Bell size={14} /> : <BellOff size={14} />}
+              {mutedChannels.split(',').includes(notifyMenu.channelId) ? 'Unmute channel' : 'Mute channel'}
+            </button>
+          </div>
+        </>
+      )}
+      {voiceMenu && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setVoiceMenu(null)} />
+          <div className="fixed z-50" style={{ left: Math.min(voiceMenu.x, window.innerWidth - 256), top: Math.min(voiceMenu.y, window.innerHeight - 260) }}>
+            <ParticipantMenu sessionId={session.id} userId={voiceMenu.userId} channelId={voiceMenu.channelId} onDone={() => setVoiceMenu(null)} />
+          </div>
+        </>
+      )}
     </aside>
   );
 }
@@ -183,7 +258,9 @@ function ChannelRow(p: {
   unread?: { count: number; mentions: number };
   muted?: boolean;
   sessionMuted?: boolean;
-  onToggleMute?: () => void;
+  /** The channel has its own notification level (not the session default). */
+  customLevel?: boolean;
+  onNotifyMenu?: (e: React.MouseEvent) => void;
 }) {
   const silenced = p.muted || p.sessionMuted;
   const hasUnread = !!p.unread?.count && !p.active && !silenced;
@@ -204,13 +281,14 @@ function ChannelRow(p: {
         <span className="rounded-full bg-danger px-1.5 text-[11px] leading-4 font-bold text-white">{p.unread.mentions}</span>
       )}
       {p.suffix && <span className="text-xs text-faint">{p.suffix}</span>}
-      {p.onToggleMute && (
+      {p.onNotifyMenu && (
         <button
-          title={p.muted ? 'Unmute channel' : 'Mute channel'}
-          onClick={p.onToggleMute}
-          className={cx('hover:text-fg max-md:opacity-60', p.muted ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
+          title="Notification settings for this channel"
+          aria-label={`Notifications for ${p.name}`}
+          onClick={p.onNotifyMenu}
+          className={cx('hover:text-fg max-md:opacity-60', p.muted || p.customLevel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
         >
-          {p.muted ? <BellOff size={14} /> : <Bell size={14} />}
+          {p.muted ? <BellOff size={14} /> : <Bell size={14} className={p.customLevel ? 'text-brand' : undefined} />}
         </button>
       )}
       {p.onEdit && (

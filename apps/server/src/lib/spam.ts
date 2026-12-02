@@ -5,7 +5,7 @@ import { type IO, rooms } from '../sessions/hub';
 import { prisma } from './db';
 import { forbidden, tooMany } from './errors';
 import { redis } from './redis';
-import { toMemberDTO } from './serializers';
+import { toMemberDTO, memberInclude } from './serializers';
 
 const STRIKE_TTL_S = 60 * 60;
 
@@ -33,7 +33,7 @@ export async function setTimeoutUntil(io: IO, sessionId: string, userId: string,
   const m = await prisma.sessionMember.update({
     where: { sessionId_userId: { sessionId, userId } },
     data: { timeoutUntil: until },
-    include: { user: true },
+    include: memberInclude,
   });
   clearAccessCache();
   io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });

@@ -1,3 +1,4 @@
+import type { SessionAction } from './permissions';
 import type { AttachmentKind, AudioPreset, ChannelType, GifRating, NotifyLevel, Role, SessionState, UserStatus } from './constants';
 
 /** What everyone else can see about a user. Never contains email or IP. */
@@ -67,6 +68,18 @@ export interface MemberDTO {
   serverMuted: boolean;
   /** Timed out (spam or by a moderator) until this ISO date: can read, can't send or react. */
   timeoutUntil: string | null;
+  /** Custom roles this member holds (see SessionSnapshot.roles). */
+  roleIds: string[];
+}
+
+/** A custom role made by the session owner. Higher `position` = higher in the list (outranks lower ones). */
+export interface RoleDTO {
+  id: string;
+  name: string;
+  /** #rrggbb, or null for no colour. */
+  color: string | null;
+  permissions: SessionAction[];
+  position: number;
 }
 
 export interface PresenceEntry {
@@ -163,12 +176,31 @@ export interface SessionSnapshot {
   session: SessionDTO;
   myRole: Role;
   members: MemberDTO[];
+  /** Custom roles, highest first. */
+  roles: RoleDTO[];
   channels: ChannelDTO[];
   presence: PresenceState;
   voice: Record<string, string[]>;
+  /** channelId -> user ids sharing their screen there */
+  screens: Record<string, string[]>;
   notify: NotifySettings;
   /** channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, string | null>;
+  /** channelId -> my notification level for that channel (missing = use the session level) */
+  channelNotify: Record<string, NotifyLevel>;
+}
+
+/** A notification the server decided I should get (sent to my sockets, or as a push). */
+export interface NotificationDTO {
+  sessionId: string;
+  channelId: string;
+  messageId: string;
+  sessionName: string;
+  channelName: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  text: string;
+  isMention: boolean;
 }
 
 export interface NotifySettings {

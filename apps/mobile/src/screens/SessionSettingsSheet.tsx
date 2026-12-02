@@ -1,3 +1,4 @@
+import { myActor } from '@zirzircord/client-core';
 import { GIF_RATINGS, GIF_RATING_INFO, can, type BanDTO, SET_SESSION_EXPIRY_NOTE } from '@zirzircord/shared';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
@@ -5,6 +6,7 @@ import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { Avatar, Btn, SessionPicture, Sheet, ToggleRow } from '../components/ui';
 import { C, s } from '../theme';
 import { useApp, zz } from '../zz';
+import { RolesSection } from './RolesSection';
 
 export function SessionSettingsSheet({ sessionId, visible, onClose }: { sessionId: string; visible: boolean; onClose: () => void }) {
   const { view, me } = useApp((st) => ({ view: st.sessions[sessionId], me: st.me! }));
@@ -34,7 +36,7 @@ export function SessionSettingsSheet({ sessionId, visible, onClose }: { sessionI
 
   return (
     <Sheet visible={visible} title="Session settings" onClose={onClose}>
-      {sess.isSet && can(view.myRole, 'session.editSettings') && (
+      {sess.isSet && can(myActor(view, me.id), 'session.editSettings') && (
         <View style={[s.card, s.row, { gap: 12 }]}>
           <SessionPicture session={sess} size={56} />
           <View style={s.flex}>
@@ -59,11 +61,11 @@ export function SessionSettingsSheet({ sessionId, visible, onClose }: { sessionI
         <ToggleRow title="Members can create voice channels" value={sess.membersCanCreateVoice} onChange={(v) => update({ membersCanCreateVoice: v })} />
         <ToggleRow title="Accounts only" desc="Block guests from joining." value={sess.accountsOnly} onChange={(v) => update({ accountsOnly: v })} />
       </View>
-      <Text style={s.label}>GIF rating{can(view.myRole, 'session.gifRating') ? '' : ' (owner only)'}</Text>
+      <Text style={s.label}>GIF rating{can(myActor(view, me.id), 'session.gifRating') ? '' : ' (owner only)'}</Text>
       <View style={[s.row, { gap: 6 }]}>
         {GIF_RATINGS.map((r) => {
           const on = sess.gifRating === r;
-          const mine = can(view.myRole, 'session.gifRating');
+          const mine = can(myActor(view, me.id), 'session.gifRating');
           return (
             <Pressable
               key={r}
@@ -88,7 +90,8 @@ export function SessionSettingsSheet({ sessionId, visible, onClose }: { sessionI
           <Btn variant="secondary" title="New invite code" onPress={() => zz.attempt(() => zz.api.rotateCode(sessionId))} />
         </>
       )}
-      {can(view.myRole, 'session.ban') && (
+      {can(myActor(view, me.id), 'session.manageRoles') && <RolesSection view={view} />}
+      {can(myActor(view, me.id), 'session.ban') && (
         <>
           <Text style={s.label}>Ban by ID</Text>
           <View style={[s.row, { gap: 8 }]}>

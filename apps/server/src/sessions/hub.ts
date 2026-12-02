@@ -10,16 +10,18 @@ import { env } from '../env';
 import { prisma } from '../lib/db';
 import { forbidden, notFound } from '../lib/errors';
 import { redis, withLock } from '../lib/redis';
-import { toChannelDTO, toMemberDTO, toSessionDTO } from '../lib/serializers';
+import { memberInclude, toChannelDTO, toMemberDTO, toRoleDTO, toSessionDTO } from '../lib/serializers';
 import { deleteKeys, deletePrefix } from '../lib/storage';
 import { deleteRoom, roomName } from '../voice/livekit';
-import { clearAccessCache, isSessionBanned } from './access';
+import { clearAccessCache, getSessionRoles, isSessionBanned } from './access';
 
 export interface SocketData {
   userId: string;
   deviceHash: string;
   /** Sessions this socket has entered. */
   sessions: Set<string>;
+  /** This socket's app shows notifications itself (mobile apps report false in the background). */
+  notifyLocally: boolean;
 }
 export type IO = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
@@ -29,6 +31,7 @@ const K = {
   conns: (sid: string, uid: string) => `conns:${sid}:${uid}`, // SET socketIds
   host: (sid: string) => `host:${sid}`,
   voice: (cid: string) => `voice:${cid}`, // SET userIds in a voice channel
+  screens: (cid: string) => `screen:${cid}`, // SET userIds sharing their screen in a voice channel
 };
 
 type CloseReason = 'empty' | 'deleted' | 'expired';
@@ -84,6 +87,31 @@ export class SessionHub {
     this.io.to(rooms.session(sessionId)).emit('voice:state', { sessionId, channelId, participants });
   }
 
+  async getScreenState(channelIds: string[]): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {};
+    await Promise.all(channelIds.map(async (cid) => (out[cid] = await redis.smembers(K.screens(cid)))));
+    return out;
+  }
+
+  /** Someone started / stopped sharing their screen (LiveKit webhook). */
+  async setScreenSharer(sessionId: string, channelId: string, userId: string, sharing: boolean) {
+    const changed = sharing ? await redis.sadd(K.screens(channelId), userId) : await redis.srem(K.screens(channelId), userId);
+    if (!changed) return;
+    const sharers = await redis.smembers(K.screens(channelId));
+    this.io.to(rooms.session(sessionId)).emit('voice:screens', { sessionId, channelId, sharers });
+  }
+
+  /** Replaces a channel's screen sharers with what LiveKit reports (no-op if unchanged). */
+  async reconcileScreens(sessionId: string, channelId: string, identities: string[]) {
+    const current = (await redis.smembers(K.screens(channelId))).sort();
+    const next = [...new Set(identities)].sort();
+    if (current.length === next.length && current.every((v, i) => v === next[i])) return;
+    const multi = redis.multi().del(K.screens(channelId));
+    if (next.length) multi.sadd(K.screens(channelId), ...next);
+    await multi.exec();
+    if (sessionId) this.io.to(rooms.session(sessionId)).emit('voice:screens', { sessionId, channelId, sharers: next });
+  }
+
   /** Replaces a voice channel's occupant list with what LiveKit reports (no-op if unchanged). */
   async reconcileVoice(sessionId: string, channelId: string, identities: string[]) {
     const current = (await redis.smembers(K.voice(channelId))).sort();
@@ -101,7 +129,8 @@ export class SessionHub {
   }
 
   async clearVoiceChannel(sessionId: string, channelId: string) {
-    await redis.del(K.voice(channelId));
+    await redis.del(K.voice(channelId), K.screens(channelId));
+    this.io.to(rooms.session(sessionId)).emit('voice:screens', { sessionId, channelId, sharers: [] });
     this.io.to(rooms.session(sessionId)).emit('voice:state', { sessionId, channelId, participants: [] });
   }
 
@@ -140,11 +169,12 @@ export class SessionHub {
       });
 
       // Join socket rooms: session + every text/voice channel the user isn't banned from.
-      const [channels, bans, members, mutes] = await Promise.all([
+      const [channels, bans, members, mutes, channelNotify] = await Promise.all([
         prisma.channel.findMany({ where: { sessionId }, orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] }),
         prisma.channelBan.findMany({ where: { userId, channel: { sessionId } }, select: { channelId: true } }),
-        prisma.sessionMember.findMany({ where: { sessionId }, include: { user: true } }),
+        prisma.sessionMember.findMany({ where: { sessionId }, include: memberInclude }),
         prisma.channelMute.findMany({ where: { userId, channel: { sessionId } } }),
+        prisma.channelNotify.findMany({ where: { userId, channel: { sessionId } } }),
       ]);
       const banned = new Set(bans.map((b) => b.channelId));
       const visible = channels.filter((c) => !banned.has(c.id));
@@ -164,11 +194,14 @@ export class SessionHub {
         session: toSessionDTO(session),
         myRole: member.role,
         members: members.map(toMemberDTO),
+        roles: (await getSessionRoles(sessionId)).map(toRoleDTO),
         channels: visible.map(toChannelDTO),
         presence,
         voice: await this.getVoiceState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
+        screens: await this.getScreenState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
         notify: { level: member.notifyLevel, mutedUntil: member.mutedUntil?.toISOString() ?? null },
         channelMutes: Object.fromEntries(mutes.map((m) => [m.channelId, m.mutedUntil?.toISOString() ?? null])),
+        channelNotify: Object.fromEntries(channelNotify.map((c) => [c.channelId, c.level])),
       };
     });
   }
@@ -256,7 +289,7 @@ export class SessionHub {
 
     const pipeline = redis.pipeline();
     pipeline.del(K.presence(sessionId), K.host(sessionId));
-    for (const c of channels) pipeline.del(K.voice(c.id));
+    for (const c of channels) pipeline.del(K.voice(c.id), K.screens(c.id));
     await pipeline.exec();
     const connKeys = await scanKeys(`conns:${sessionId}:*`);
     if (connKeys.length) await redis.del(...connKeys);

@@ -1,11 +1,13 @@
 import { createStore } from 'zustand/vanilla';
-import { SLEEP } from '@zirzircord/shared';
+import { SLEEP, roleColor, type Actor } from '@zirzircord/shared';
 import type { AccountSummary } from './api';
 import type {
   ChannelDTO,
   MemberDTO,
   MessageDTO,
+  NotifyLevel,
   NotifySettings,
+  RoleDTO,
   PresenceState,
   Role,
   SelfUser,
@@ -18,9 +20,13 @@ export interface SessionView {
   session: SessionDTO;
   myRole: Role;
   members: Record<string, MemberDTO>;
+  /** Custom roles, highest first. */
+  roles: RoleDTO[];
   channels: ChannelDTO[];
   presence: PresenceState;
   voice: Record<string, string[]>;
+  /** channelId -> who shares their screen there */
+  screens: Record<string, string[]>;
 }
 
 /** A message as shown in the UI: server messages plus the sender's own optimistic ones. */
@@ -78,6 +84,8 @@ export interface AppState {
   notify: Record<string, NotifySettings>;
   /** sessionId -> channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, Record<string, string | null>>;
+  /** sessionId -> channelId -> my notification level for that channel (missing = session level) */
+  channelNotify: Record<string, Record<string, NotifyLevel>>;
   stickers: StickerDTO[] | null;
 }
 
@@ -99,6 +107,7 @@ export const createAppStore = () =>
     unread: {},
     notify: {},
     channelMutes: {},
+    channelNotify: {},
     stickers: null,
   }));
 
@@ -182,4 +191,21 @@ export function mediaLabel(m: Pick<MessageDTO, 'gif' | 'attachments'>): string {
   if (kind === 'STICKER') return 'Sticker';
   if (kind === 'VOICE_MESSAGE') return '🎙️ Voice message';
   return '📎 Attachment';
+}
+
+/** Someone's permissions in a session: built-in role plus custom roles (for can() / canModerate()). */
+export function actorOf(view: SessionView | undefined, userId: string | null | undefined): Actor {
+  const m = userId ? view?.members[userId] : undefined;
+  return { role: m?.role ?? null, roleIds: m?.roleIds ?? [], roles: view?.roles ?? [] };
+}
+
+/** My own actor (my role comes from the snapshot, my roles from my member entry). */
+export function myActor(view: SessionView | undefined, meId: string | null | undefined): Actor {
+  return { role: view?.myRole ?? null, roleIds: (meId && view?.members[meId]?.roleIds) || [], roles: view?.roles ?? [] };
+}
+
+/** Name colour from the member's highest coloured role (null = default colour). */
+export function memberColor(view: SessionView | undefined, userId: string | null | undefined): string | null {
+  if (!view || !userId) return null;
+  return roleColor(view.members[userId]?.roleIds, view.roles ?? []);
 }

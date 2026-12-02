@@ -7,15 +7,23 @@ import { desktop } from './lib/desktop';
 import { matchShortcut, normalizeSessionCode } from '@zirzircord/shared';
 import { call, openModal, ui, useApp } from './lib/zz';
 
-/** Push-to-talk: in-window key handling (desktop app adds a global hook). */
+/**
+ * Push-to-talk. In the window the key works everywhere, also while typing in the message box
+ * (a key that types a character is kept out of the text while you're in a push-to-talk call).
+ * The desktop apps add a global key, registered only while you're in such a call, so the key
+ * isn't taken away from other apps the rest of the time.
+ */
 function usePushToTalk() {
   useEffect(() => {
+    const inPttCall = () => call.state.pttMode && call.state.status !== 'idle';
     const isTyping = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       return t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.isContentEditable;
     };
     const down = (e: KeyboardEvent) => {
-      if (e.code === ui.getState().pttKey && !isTyping(e) && !e.repeat) call.setPttPressed(true);
+      if (e.code !== ui.getState().pttKey || !inPttCall()) return;
+      if (isTyping(e) && e.key.length === 1) e.preventDefault(); // don't type the key while talking
+      if (!e.repeat) call.setPttPressed(true);
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === ui.getState().pttKey) call.setPttPressed(false);
@@ -25,16 +33,31 @@ function usePushToTalk() {
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
     const offDesktop = desktop?.onPtt((p) => call.setPttPressed(p));
-    desktop?.setPttKey(call.state.pttMode ? ui.getState().pttKey : null);
-    const unsub = call.store.subscribe((s, prev) => {
-      if (s.pttMode !== prev.pttMode) desktop?.setPttKey(s.pttMode ? ui.getState().pttKey : null);
+
+    // Global key: only while in a push-to-talk call.
+    let registered: string | null | undefined;
+    const sync = () => {
+      const want = inPttCall() ? ui.getState().pttKey : null;
+      if (want === registered) return;
+      registered = want;
+      if (!desktop) return;
+      Promise.resolve(desktop.setPttKey(want))
+        .then((ok) => registered === want && ui.setState({ globalPtt: !want ? 'off' : ok === false ? 'failed' : 'ok' }))
+        .catch(() => ui.setState({ globalPtt: 'failed' }));
+    };
+    sync();
+    const unsubCall = call.store.subscribe((s, prev) => {
+      if (s.pttMode !== prev.pttMode || (s.status === 'idle') !== (prev.status === 'idle')) sync();
     });
+    const unsubUi = ui.subscribe((s, prev) => s.pttKey !== prev.pttKey && sync());
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
       offDesktop?.();
-      unsub();
+      unsubCall();
+      unsubUi();
+      if (registered) desktop?.setPttKey(null);
     };
   }, []);
 }

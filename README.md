@@ -197,8 +197,32 @@ Voice quality depends on the server's bandwidth. Each listener receives every ac
 
 - **Single API instance.** Presence grace timers are in-process. Running several API replicas needs a shared job queue (e.g. BullMQ) and the Socket.IO Redis adapter.
 - **iOS screen sharing** needs the Broadcast Upload Extension described above.
-- **Android background calls.** A call keeps running while you switch apps briefly, but a long background call needs a foreground-service notification (e.g. with Notifee).
+- **Notifications when the desktop app is quit.** The desktop apps notify while running (also from the tray), but can't receive anything once fully quit. Browsers and Android get push notifications even when closed.
+- **iOS push** needs an Apple developer account (APNs); the code only registers Android devices for now.
 - **Not built yet:** friends/DMs, push notifications, message search, end-to-end encryption.
+
+## Notifications
+
+Everyone chooses per session, and optionally per channel (the bell next to a channel), what they hear about: **All messages**, **Only @mentions** (includes @everyone), **Only my @mentions** (ignores @everyone/@all) or **Nothing**, plus timed mutes. The server applies these settings and sends each notification to the person's open apps; devices without the app open get a push instead (never both).
+
+- **Browsers:** Web Push. `npm run deploy:api` creates the VAPID keys on first run and keeps them in `infra/.env.cloud` (changing them later makes every browser subscribe again). After signing in, the site asks once to turn notifications on.
+- **Desktop apps:** native notifications while the app runs (closing the window keeps it in the tray).
+- **Android:** Firebase Cloud Messaging. One-time setup:
+  1. In the [Firebase console](https://console.firebase.google.com) create a project and add an Android app with the package `app.zirzircord.mobile`.
+  2. Download `google-services.json` and add it as the GitHub secret `GOOGLE_SERVICES_JSON` (plain JSON or base64). For local builds put the file in `apps/mobile/` (it is git-ignored).
+  3. Project settings → Service accounts → Generate new private key, then put the file's base64 in `infra/.env.cloud` as `FCM_SERVICE_ACCOUNT_JSON` (`base64 -i key.json | tr -d '\n'`) and redeploy the API.
+
+  Without these the app works normally, just without push.
+
+### Android call bubble
+
+During a call the Android app runs a foreground service (an "In a call" notification with Mute and Leave), so calls keep going in the background. If you allow **Display over other apps** (the app offers the setting on your first call), a bubble with the last speaker's picture floats over other apps: tap it for leave, mute, deafen, hold-to-talk and the app icon (opens ZirZirCord); tap again to close the buttons. Inside the app the same bubble shows on screens other than the call.
+
+### Push-to-talk
+
+- **Website:** works anywhere in the page, also while typing (a key that types a character is kept out of the text during a push-to-talk call). Browsers can't hear keys pressed in other apps, so use a desktop app for that.
+- **Desktop apps:** the key is registered system-wide only while you're in a push-to-talk call. Linux Wayland doesn't allow global shortcuts; settings say so when the system refuses the key. The Electron build on macOS needs Accessibility and Input Monitoring permission (restart after allowing).
+- **Mobile:** hold-to-talk is on the call screen and in the call bubble.
 
 ## GIFs
 

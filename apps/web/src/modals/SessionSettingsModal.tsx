@@ -1,13 +1,14 @@
 import { GIF_RATINGS, GIF_RATING_INFO, PROFILE_IMAGE_MAX_BYTES, can, type GifRating, canModerate, formatSessionCode, type BanDTO, type SessionDTO, SET_SESSION_EXPIRY_NOTE } from '@zirzircord/shared';
-import { listedMembers, memberName } from '@zirzircord/client-core';
+import { listedMembers, memberName, myActor, actorOf } from '@zirzircord/client-core';
 import { Copy, RefreshCw } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Avatar, Button, Field, Modal, RoleBadge, ToggleRow, cx, inputCls } from '../components/ui';
 import { SessionPicture } from '../components/SessionPicture';
+import { RolesSettings } from './RolesSettings';
 import { copyText } from '../lib/format';
 import { closeModal, useApp, zz } from '../lib/zz';
 
-type Tab = 'overview' | 'members' | 'bans' | 'channelBans';
+type Tab = 'overview' | 'members' | 'roles' | 'bans' | 'channelBans';
 
 export function SessionSettingsModal() {
   const { view, me } = useApp((s) => ({ view: s.sessions[s.activeSessionId!], me: s.me! }));
@@ -15,7 +16,8 @@ export function SessionSettingsModal() {
   if (!view) return null;
   const tabs: [Tab, string][] = [
     ['overview', 'Overview'],
-    ['members', 'Members & roles'],
+    ['members', 'Members & mods'],
+    ...(can(myActor(view, me.id), 'session.manageRoles') ? ([['roles', 'Roles']] as [Tab, string][]) : []),
     ['bans', 'Session bans'],
     ['channelBans', 'Channel bans'],
   ];
@@ -36,6 +38,7 @@ export function SessionSettingsModal() {
         <div className="min-w-0 flex-1">
           {tab === 'overview' && <Overview />}
           {tab === 'members' && <Members />}
+          {tab === 'roles' && <RolesSettings view={view} />}
           {tab === 'bans' && <Bans />}
           {tab === 'channelBans' && <ChannelBans />}
         </div>
@@ -62,7 +65,7 @@ export function SessionSettingsModal() {
           </Field>
           <Button disabled={name.trim() === s.name || !name.trim()}>Save</Button>
         </form>
-        {can(view.myRole, 'session.editSettings') && <PictureSetting s={s} />}
+        {can(myActor(view, me.id), 'session.editSettings') && <PictureSetting s={s} />}
         <div className="rounded-lg bg-side p-3">
           <div className="text-xs font-bold text-muted">INVITE CODE</div>
           <div className="flex items-center gap-2">
@@ -99,7 +102,7 @@ export function SessionSettingsModal() {
             onChange={(v) => update({ membersCanMentionEveryone: v })}
           />
         </div>
-        <GifRatingSetting s={s} canEdit={can(view.myRole, 'session.gifRating')} onChange={(gifRating) => update({ gifRating })} />
+        <GifRatingSetting s={s} canEdit={can(myActor(view, me.id), 'session.gifRating')} onChange={(gifRating) => update({ gifRating })} />
         {isOwner && (
           <div className="rounded-lg border border-danger/40 p-3">
             <div className="text-sm font-semibold text-danger">Delete session</div>
@@ -143,7 +146,7 @@ export function SessionSettingsModal() {
         <div className="space-y-1">
           {members.map((m) => {
             const isMe = m.user.id === me.id;
-            const mayMod = !isMe && canModerate(view.myRole, m.role);
+            const mayMod = !isMe && canModerate(myActor(view, me.id), actorOf(view, m.user.id));
             return (
               <div key={m.user.id} className="flex items-center gap-3 rounded-md bg-side px-3 py-2">
                 <Avatar name={memberName(view, m.user.id)} url={m.user.avatarUrl} staticUrl={m.user.avatarStaticUrl} size={32} />
@@ -247,8 +250,8 @@ export function SessionSettingsModal() {
     useEffect(() => {
       load();
     }, [channelId]);
-    const candidates = listedMembers(view).filter((m) => m.user.id !== me.id && canModerate(view.myRole, m.role) && !bans.some((b) => b.user.id === m.user.id));
-    if (!can(view.myRole, 'channel.ban')) return <p className="text-sm text-muted">No permission.</p>;
+    const candidates = listedMembers(view).filter((m) => m.user.id !== me.id && canModerate(myActor(view, me.id), actorOf(view, m.user.id)) && !bans.some((b) => b.user.id === m.user.id));
+    if (!can(myActor(view, me.id), 'channel.ban')) return <p className="text-sm text-muted">No permission.</p>;
     return (
       <div className="space-y-4">
         <Field label="Channel">

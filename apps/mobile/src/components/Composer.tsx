@@ -1,5 +1,5 @@
 import { type FormatSpan, LIMITS, type MessageDTO, canMentionEveryone, formatSpans, mentionToken } from '@zirzircord/shared';
-import { listedMembers, memberName, type OutgoingFile } from '@zirzircord/client-core';
+import { listedMembers, memberName, type OutgoingFile, myActor } from '@zirzircord/client-core';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
@@ -69,7 +69,7 @@ export function Composer({
       .map((m) => ({ id: m.user.id, name: memberName(view, m.user.id), user: m.user as typeof m.user | null }))
       .filter((m) => m.name.toLowerCase().includes(q))
       .slice(0, 6);
-    const all = canMentionEveryone(view.myRole, view.session) && 'everyone'.startsWith(q) ? [{ id: 'everyone', name: 'everyone', user: null }] : [];
+    const all = canMentionEveryone(myActor(view, meId), view.session) && 'everyone'.startsWith(q) ? [{ id: 'everyone', name: 'everyone', user: null }] : [];
     return [...all, ...people];
   }, [query, view, meId]);
   const pickMention = (name: string, id: string) => {

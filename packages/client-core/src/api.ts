@@ -8,10 +8,12 @@ import type {
   GifPage,
   MemberDTO,
   MessageDTO,
+  NotifyLevel,
   NotifySettings,
   NotifySettingsInput,
   PublicUser,
   ReactionDTO,
+  RoleDTO,
   SelfUser,
   SendMessageInput,
   SessionDTO,
@@ -245,8 +247,22 @@ export class ApiClient {
     return (await this.request<{ user: SelfUser }>('POST', '/auth/upgrade', { email, password })).user;
   }
   /** Signs the active account out on the server and forgets it on this device. */
+  // ---------------------------------------------------------------- push
+  pushConfig() {
+    return this.request<{ webPushKey: string | null; fcm: boolean }>('GET', '/push/config');
+  }
+  /** web: token = PushSubscription JSON; android: token = FCM registration token. */
+  registerPushDevice(platform: 'web' | 'android', token: string) {
+    return this.request('POST', '/push/devices', { platform, token });
+  }
+  unregisterPushDevice() {
+    return this.request('DELETE', '/push/devices');
+  }
+
   async logout() {
     const rt = this.tokens?.refreshToken;
+    // This device shouldn't get pushes for an account that left it.
+    if (this.tokens) await this.unregisterPushDevice().catch(() => {});
     if (rt) await this.request('POST', '/auth/logout', { refreshToken: rt }).catch(() => {});
     if (this.activeId) await this.removeAccount(this.activeId);
     else await this.setTokens(null);
@@ -291,6 +307,10 @@ export class ApiClient {
   async setSessionNotify(sessionId: string, input: NotifySettingsInput) {
     return (await this.request<{ notify: NotifySettings }>('PATCH', `/sessions/${sessionId}/notifications`, input)).notify;
   }
+  /** null = follow the session level. */
+  setChannelNotify(channelId: string, level: NotifyLevel | null) {
+    return this.request('PUT', `/channels/${channelId}/notify`, { level });
+  }
   muteChannel(channelId: string, mutedUntil: string | null) {
     return this.request('PUT', `/channels/${channelId}/mute`, { mutedUntil });
   }
@@ -328,6 +348,23 @@ export class ApiClient {
   }
   addMod(id: string, publicId: string) {
     return this.request('POST', `/sessions/${id}/mods`, { publicId });
+  }
+  // ---------------------------------------------------------------- roles (owner)
+  async createRole(sessionId: string, input: { name: string; color?: string | null; permissions?: string[] }) {
+    return this.request<{ role: RoleDTO; roles: RoleDTO[] }>('POST', `/sessions/${sessionId}/roles`, input);
+  }
+  async updateRole(roleId: string, input: { name?: string; color?: string | null; permissions?: string[] }) {
+    return this.request<{ role: RoleDTO; roles: RoleDTO[] }>('PATCH', `/roles/${roleId}`, input);
+  }
+  deleteRole(roleId: string) {
+    return this.request<{ roles: RoleDTO[] }>('DELETE', `/roles/${roleId}`);
+  }
+  /** Role ids, highest first. */
+  orderRoles(sessionId: string, roleIds: string[]) {
+    return this.request<{ roles: RoleDTO[] }>('PUT', `/sessions/${sessionId}/roles/order`, { roleIds });
+  }
+  async setMemberRoles(sessionId: string, userId: string, roleIds: string[]) {
+    return (await this.request<{ member: MemberDTO }>('PUT', `/sessions/${sessionId}/members/${userId}/roles`, { roleIds })).member;
   }
   removeMod(id: string, userId: string) {
     return this.request('DELETE', `/sessions/${id}/mods/${userId}`);

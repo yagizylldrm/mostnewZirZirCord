@@ -43,6 +43,8 @@ enum AttachmentKind {
 enum NotifyLevel {
   ALL
   MENTIONS
+  /// Only direct @mentions (ignores @everyone)
+  USER_MENTIONS
   NONE
 }
 
@@ -86,6 +88,24 @@ model User {
   messages      Message[]
   stickers      Sticker[]
   reactions     Reaction[]
+  pushDevices   PushDevice[]
+}
+
+/// Where to send push notifications for one of a user's devices (browser Web Push or Android FCM).
+model PushDevice {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  /// Same device id hash as in the auth tokens: lets us skip devices that have the app open.
+  deviceHash String
+  /// 'web' (token = PushSubscription JSON) or 'android' (token = FCM registration token)
+  platform   String
+  token      String
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceHash, platform])
+  @@index([userId])
 }
 
 model RefreshToken {
@@ -125,6 +145,7 @@ model Session {
   // Restrict: deleting a user must hand ownership over first (see users/deletion.ts).
   owner       User            @relation("SessionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   members     SessionMember[]
+  roles       SessionRole[]
   bans        SessionBan[]
   channels    Channel[]
   attachments Attachment[]
@@ -143,11 +164,41 @@ model SessionMember {
   /// Can read but not send/react until then (automatic spam timeout or set by a moderator).
   timeoutUntil   DateTime?
 
-  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session     Session      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  memberRoles MemberRole[]
 
   @@id([sessionId, userId])
   @@index([userId])
+}
+
+/// A custom role made by the session owner: a name, an optional colour and extra permissions.
+model SessionRole {
+  id          String       @id @default(uuid()) @db.Uuid
+  sessionId   String       @db.Uuid
+  name        String
+  /// #rrggbb or null
+  color       String?
+  /// SessionAction values (only ROLE_PERMISSIONS are accepted)
+  permissions String[]
+  /// Higher = higher in the list; outranks lower roles.
+  position    Int          @default(0)
+  createdAt   DateTime     @default(now())
+  session     Session      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  members     MemberRole[]
+
+  @@index([sessionId])
+}
+
+model MemberRole {
+  sessionId String        @db.Uuid
+  userId    String        @db.Uuid
+  roleId    String        @db.Uuid
+  member    SessionMember @relation(fields: [sessionId, userId], references: [sessionId, userId], onDelete: Cascade)
+  role      SessionRole   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, userId])
+  @@index([sessionId, userId])
 }
 
 model SessionBan {
@@ -178,6 +229,7 @@ model Channel {
   messages Message[]
   bans     ChannelBan[]
   mutes    ChannelMute[]
+  notify   ChannelNotify[]
 
   @@index([sessionId])
 }
@@ -191,6 +243,17 @@ model ChannelBan {
   channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
 
   @@id([channelId, userId])
+}
+
+/// Per-user notification level for one channel (missing = use the session level).
+model ChannelNotify {
+  channelId String      @db.Uuid
+  userId    String      @db.Uuid
+  level     NotifyLevel
+  channel   Channel     @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@id([channelId, userId])
+  @@index([userId])
 }
 
 /// Per-user notification mute for one channel.

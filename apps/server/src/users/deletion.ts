@@ -2,7 +2,7 @@ import { forgetActiveUser } from '../auth/tokens';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { withLock } from '../lib/redis';
-import { toMemberDTO, toSessionDTO } from '../lib/serializers';
+import { toMemberDTO, toSessionDTO, memberInclude } from '../lib/serializers';
 import { deleteKeys, deletePrefix } from '../lib/storage';
 import { clearAccessCache } from '../sessions/access';
 import { type IO, rooms, type SessionHub } from '../sessions/hub';
@@ -26,7 +26,7 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
     const others = await prisma.sessionMember.findMany({
       // deletedAt: guests closed by an older server version (they only linger to name old messages).
       where: { sessionId, userId: { not: userId }, user: { deletedAt: null } },
-      include: { user: true },
+      include: memberInclude,
       orderBy: [{ role: 'asc' }, { firstVisitedAt: 'asc' }], // Role enum order OWNER, MOD, MEMBER → mods first
     });
     if (!others.length) return { deleted: true as const };
@@ -51,7 +51,7 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
   }
   const heir = await prisma.sessionMember.findUnique({
     where: { sessionId_userId: { sessionId, userId: outcome.heirId } },
-    include: { user: true },
+    include: memberInclude,
   });
   if (heir) ctx.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(heir) });
   ctx.io.to(rooms.session(sessionId)).emit('session:updated', toSessionDTO(outcome.updated));
@@ -88,6 +88,7 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
     await deletePrefix(`${prefix}/${userId}/`).catch(() => {});
   }
   await prisma.channelMute.deleteMany({ where: { userId } });
+  await prisma.channelNotify.deleteMany({ where: { userId } });
 
   // 4. The account itself. Cascades tokens, memberships, stickers; messages keep a null author.
   //    Session/channel bans are kept on purpose: their device hashes still block evasion.

@@ -80,7 +80,10 @@ export type SessionState = (typeof SESSION_STATES)[number];
 export const ATTACHMENT_KINDS = ['IMAGE', 'VIDEO', 'AUDIO', 'FILE', 'VOICE_MESSAGE', 'STICKER'] as const;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
 
-export const NOTIFY_LEVELS = ['ALL', 'MENTIONS', 'NONE'] as const;
+/**
+ * ALL: every message · MENTIONS: @me or @everyone · USER_MENTIONS: only @me (ignores @everyone) · NONE: nothing.
+ */
+export const NOTIFY_LEVELS = ['ALL', 'MENTIONS', 'USER_MENTIONS', 'NONE'] as const;
 export type NotifyLevel = (typeof NOTIFY_LEVELS)[number];
 
 /** Images accepted for avatars, banners and stickers. */
@@ -105,3 +108,24 @@ export const SCREEN_PRESETS = {
   P2160_30: { label: '4K 30fps', width: 3840, height: 2160, fps: 30, maxBitrate: 12_000_000 },
 } as const;
 export type ScreenPreset = keyof typeof SCREEN_PRESETS;
+
+export const NOTIFY_LEVEL_INFO: Record<NotifyLevel, { title: string; desc: string }> = {
+  ALL: { title: 'All messages', desc: 'Every new message.' },
+  MENTIONS: { title: 'Only @mentions', desc: 'When someone @mentions me or uses @everyone.' },
+  USER_MENTIONS: { title: 'Only my @mentions', desc: 'Only when someone @mentions me by name. @everyone is ignored.' },
+  NONE: { title: 'Nothing', desc: 'Never notify me. Unread badges still show.' },
+};
+
+/** Whether a message should notify, given the effective level (channel setting, else session setting). */
+export function shouldNotify(level: NotifyLevel, m: { mentionsMe: boolean; mentionsEveryone: boolean }): boolean {
+  switch (level) {
+    case 'ALL':
+      return true;
+    case 'MENTIONS':
+      return m.mentionsMe || m.mentionsEveryone;
+    case 'USER_MENTIONS':
+      return m.mentionsMe;
+    default:
+      return false;
+  }
+}

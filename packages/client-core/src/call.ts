@@ -63,6 +63,8 @@ export interface CallState {
   micError: string | null;
   /** A moderator removed your right to talk. Mic, push-to-talk and unmute are blocked. */
   serverMuted: boolean;
+  /** Who spoke last (others first): shown by the mini call panel and the mobile bubble. */
+  lastSpeakerId: string | null;
 }
 
 export interface CallManagerOptions {
@@ -146,6 +148,7 @@ export class CallManager {
     outputDeviceId: null,
     micError: null,
     serverMuted: false,
+    lastSpeakerId: null,
   }));
 
   room: Room | null = null;
@@ -321,6 +324,7 @@ export class CallManager {
       needsAudioUnlock: false,
       micError: null,
       serverMuted: false,
+      lastSpeakerId: null,
       trackVersion: this.state.trackVersion + 1,
     });
   }
@@ -345,7 +349,12 @@ export class CallManager {
         this.opts.onSound?.('leave');
         refresh();
       })
-      .on(RoomEvent.ActiveSpeakersChanged, refresh)
+      .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        // Prefer someone else over me, so the bubble shows who I'm hearing.
+        const who = speakers.find((s) => !s.isLocal) ?? speakers[0];
+        if (who && who.identity !== this.state.lastSpeakerId) this.set({ lastSpeakerId: who.identity });
+        refresh();
+      })
       .on(RoomEvent.TrackMuted, refresh)
       .on(RoomEvent.ParticipantPermissionsChanged, (_prev, p) => {
         if (p.isLocal && this.room === room) this.onLocalPermissions();
@@ -413,6 +422,14 @@ export class CallManager {
   }
 
   /** Sets how loud someone's screen-share sound plays for me (kept between calls). */
+  /** Saved volume for someone (also usable before joining their call: it's applied on join). */
+  getUserVolume(identity: string) {
+    return playableVolume(this.volumes.get(identity) ?? 1);
+  }
+  getScreenVolume(identity: string) {
+    return playableVolume(this.screenVolumes.get(identity) ?? 1);
+  }
+
   setScreenVolume(identity: string, requested: number) {
     this.screenVolumes.set(identity, playableVolume(requested));
     this.savePrefs();

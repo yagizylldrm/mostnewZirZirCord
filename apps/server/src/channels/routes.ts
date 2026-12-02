@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { banSchema, can, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
-import type { VoiceTokenResponse } from '@zirzircord/shared';
+import { banSchema, can, channelNotifySchema, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
+import type { Actor, VoiceTokenResponse } from '@zirzircord/shared';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
@@ -23,21 +23,21 @@ export async function channelRoutes(app: FastifyInstance) {
     const channel = await prisma.channel.findUnique({ where: { id: channelId } });
     if (!channel) throw notFound('Channel');
     const actor = await requireMember(channel.sessionId, actorId);
-    if (!can(actor.role, action)) throw forbidden();
+    if (!can(actor.actor, action)) throw forbidden();
     return { channel, actor };
   }
 
-  async function assertCanModerateUser(sessionId: string, actorRole: any, userId: string) {
-    const target = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId } } });
+  async function assertCanModerateUser(sessionId: string, actor: Actor, userId: string) {
+    const target = await requireMember(sessionId, userId).catch(() => null);
     if (!target) throw badRequest('That user is not a member of this session', 'not_member');
-    if (!canModerate(actorRole, target.role)) throw forbidden('You cannot moderate this member');
+    if (!canModerate(actor, target.actor)) throw forbidden('You cannot moderate this member');
   }
 
   app.post('/sessions/:id/channels', auth, async (req) => {
     const { id } = cid.parse(req.params);
     const body = createChannelSchema.parse(req.body);
     const m = await requireMember(id, req.auth.userId);
-    if (!canCreateChannel(m.role, body.type, m.session)) {
+    if (!canCreateChannel(m.actor, body.type, m.session)) {
       throw forbidden(`Creating ${body.type === 'TEXT' ? 'text' : 'voice'} channels is disabled in this session`, 'channel_creation_disabled');
     }
     const last = await prisma.channel.findFirst({ where: { sessionId: id }, orderBy: { position: 'desc' } });
@@ -57,11 +57,26 @@ export async function channelRoutes(app: FastifyInstance) {
     return { channel: toChannelDTO(channel) };
   });
 
+  /** My notification level for one channel (null = follow the session setting). */
+  app.put('/channels/:id/notify', auth, async (req) => {
+    const { id } = cid.parse(req.params);
+    const { level } = channelNotifySchema.parse(req.body);
+    await requireChannelAccess(id, req.auth.userId);
+    if (level === null) await prisma.channelNotify.deleteMany({ where: { channelId: id, userId: req.auth.userId } });
+    else
+      await prisma.channelNotify.upsert({
+        where: { channelId_userId: { channelId: id, userId: req.auth.userId } },
+        create: { channelId: id, userId: req.auth.userId, level },
+        update: { level },
+      });
+    return { level };
+  });
+
   app.patch('/channels/:id', auth, async (req) => {
     const { id } = cid.parse(req.params);
     const body = updateChannelSchema.parse(req.body);
-    const { channel, member } = await requireChannelAccess(id, req.auth.userId);
-    if (!canManageChannel(member.role, req.auth.userId, channel.createdById)) throw forbidden();
+    const { channel, actor } = await requireChannelAccess(id, req.auth.userId);
+    if (!canManageChannel(actor, req.auth.userId, channel.createdById)) throw forbidden();
     const updated = await prisma.channel.update({
       where: { id },
       data: {
@@ -76,8 +91,8 @@ export async function channelRoutes(app: FastifyInstance) {
 
   app.delete('/channels/:id', auth, async (req) => {
     const { id } = cid.parse(req.params);
-    const { channel, member } = await requireChannelAccess(id, req.auth.userId);
-    if (!canManageChannel(member.role, req.auth.userId, channel.createdById)) throw forbidden();
+    const { channel, actor } = await requireChannelAccess(id, req.auth.userId);
+    if (!canManageChannel(actor, req.auth.userId, channel.createdById)) throw forbidden();
     const attachments = await prisma.attachment.findMany({
       where: { message: { channelId: id } },
       select: { storageKey: true, thumbnailKey: true },
@@ -127,7 +142,7 @@ export async function channelRoutes(app: FastifyInstance) {
   app.post('/channels/:id/mute/:userId', auth, async (req) => {
     const { id, userId } = cidUid.parse(req.params);
     const { channel, actor } = await loadForModeration(id, req.auth.userId, 'voice.serverMute');
-    await assertCanModerateUser(channel.sessionId, actor.role, userId);
+    await assertCanModerateUser(channel.sessionId, actor.actor, userId);
     await applyServerMute(app, channel.sessionId, userId, true);
     return { ok: true };
   });
@@ -155,7 +170,7 @@ export async function channelRoutes(app: FastifyInstance) {
   app.post('/channels/:id/kick/:userId', auth, async (req) => {
     const { id, userId } = cidUid.parse(req.params);
     const { channel, actor } = await loadForModeration(id, req.auth.userId, 'channel.kick');
-    await assertCanModerateUser(channel.sessionId, actor.role, userId);
+    await assertCanModerateUser(channel.sessionId, actor.actor, userId);
     if (channel.type === 'VOICE') await kickFromRoom(roomName(channel.sessionId, id), userId);
     app.io.to(rooms.user(userId)).emit('channel:removed', { sessionId: channel.sessionId, channelId: id, reason: 'kicked' });
     return { ok: true };
@@ -180,7 +195,7 @@ export async function channelRoutes(app: FastifyInstance) {
     const { id, userId } = cidUid.parse(req.params);
     const body = banSchema.parse(req.body ?? {});
     const { channel, actor } = await loadForModeration(id, req.auth.userId, 'channel.ban');
-    await assertCanModerateUser(channel.sessionId, actor.role, userId);
+    await assertCanModerateUser(channel.sessionId, actor.actor, userId);
     await prisma.channelBan.upsert({
       where: { channelId_userId: { channelId: id, userId } },
       create: { channelId: id, userId, reason: body.reason, bannedById: req.auth.userId },

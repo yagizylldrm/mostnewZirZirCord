@@ -41,3 +41,6 @@ GoogleService-Info.plist
 # Logs & OS junk
 *.log
 .DS_Store
+
+# Build output of local native modules
+apps/mobile/modules/*/android/build/

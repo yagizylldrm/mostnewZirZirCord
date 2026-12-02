@@ -2,7 +2,9 @@ import type {
   ChannelDTO,
   MemberDTO,
   MessageDTO,
+  NotificationDTO,
   ReactionDTO,
+  RoleDTO,
   PresenceState,
   PublicUser,
   SessionDTO,
@@ -19,6 +21,8 @@ export interface ServerToClientEvents {
   'presence:update': (p: PresenceState) => void;
   'member:upsert': (p: { sessionId: string; member: MemberDTO }) => void;
   'member:removed': (p: { sessionId: string; userId: string }) => void;
+  /** The owner created, edited, reordered or deleted custom roles (full list, highest first). */
+  'roles:updated': (p: { sessionId: string; roles: RoleDTO[] }) => void;
   /** Sent to the affected user only. */
   'session:removed': (p: { sessionId: string; reason: 'kicked' | 'banned' }) => void;
   'channel:upsert': (c: ChannelDTO) => void;
@@ -30,7 +34,11 @@ export interface ServerToClientEvents {
   'message:deleted': (p: { channelId: string; messageId: string }) => void;
   'reaction:update': (p: { channelId: string; messageId: string; reactions: ReactionDTO[] }) => void;
   typing: (p: { channelId: string; userId: string }) => void;
+  /** Sent to my own sockets: show this notification (if this device shows notifications itself). */
+  notify: (n: NotificationDTO) => void;
   'voice:state': (p: { sessionId: string; channelId: string; participants: string[] }) => void;
+  /** Who shares their screen in a voice channel (shown in the sidebar, also to people not in the call). */
+  'voice:screens': (p: { sessionId: string; channelId: string; sharers: string[] }) => void;
   'user:updated': (u: PublicUser) => void;
   /** A member of this session deleted their account: their messages now show as "Deleted user". */
   'user:deleted': (p: { sessionId: string; userId: string }) => void;
@@ -45,4 +53,6 @@ export interface ClientToServerEvents {
   /** Explicitly leave (log out of) a session. */
   'session:exit': (sessionId: string, ack: Ack<null>) => void;
   typing: (channelId: string) => void;
+  /** This device shows notifications itself (false: mobile app in the background → use push instead). */
+  'client:state': (p: { notifyLocally: boolean }) => void;
 }

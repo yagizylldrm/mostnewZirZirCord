@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { TrackSource } from 'livekit-server-sdk';
 import { parseRoomName, webhookReceiver } from './livekit';
 
 /** LiveKit tells us who joins/leaves voice rooms → we broadcast voice occupancy. */
@@ -21,7 +22,16 @@ export async function voiceWebhookRoutes(app: FastifyInstance) {
         if (identity) await app.hub.setVoiceParticipant(sessionId, channelId, identity, true);
         break;
       case 'participant_left':
-        if (identity) await app.hub.setVoiceParticipant(sessionId, channelId, identity, false);
+        if (identity) {
+          await app.hub.setVoiceParticipant(sessionId, channelId, identity, false);
+          await app.hub.setScreenSharer(sessionId, channelId, identity, false);
+        }
+        break;
+      case 'track_published':
+      case 'track_unpublished':
+        if (identity && event.track?.source === TrackSource.SCREEN_SHARE) {
+          await app.hub.setScreenSharer(sessionId, channelId, identity, event.event === 'track_published');
+        }
         break;
       case 'room_finished':
         await app.hub.clearVoiceChannel(sessionId, channelId);
