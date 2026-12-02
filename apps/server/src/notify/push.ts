@@ -22,6 +22,23 @@ function setupVapid() {
   vapidSet = true;
 }
 
+/** Only known browser push services may receive server-side requests. */
+export function isTrustedPushEndpoint(endpoint: unknown): boolean {
+  if (typeof endpoint !== 'string') return false;
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
+    const host = url.hostname;
+    return host === 'fcm.googleapis.com' ||
+      host === 'updates.push.services.mozilla.com' ||
+      host === 'web.push.apple.com' ||
+      host.endsWith('.push.apple.com') ||
+      host.endsWith('.notify.windows.com');
+  } catch {
+    return false;
+  }
+}
+
 const title = (n: NotificationDTO) => `${n.authorName} · #${n.channelName}`;
 
 /** Returns false when the subscription is gone for good. */
@@ -29,8 +46,9 @@ async function sendWeb(device: PushDevice, n: NotificationDTO): Promise<boolean>
   setupVapid();
   try {
     const sub = JSON.parse(device.token);
+    if (!isTrustedPushEndpoint(sub?.endpoint)) return false;
     const payload = JSON.stringify({ title: title(n), body: `${n.sessionName}: ${n.text}`, icon: n.authorAvatarUrl, tag: n.channelId, data: { sessionId: n.sessionId, channelId: n.channelId } });
-    await webpush.sendNotification(sub, payload, { TTL: 60 * 60, urgency: n.isMention ? 'high' : 'normal', topic: n.channelId.replace(/-/g, '').slice(0, 32) });
+    await webpush.sendNotification(sub, payload, { TTL: 60 * 60, timeout: 10_000, urgency: n.isMention ? 'high' : 'normal', topic: n.channelId.replace(/-/g, '').slice(0, 32) });
     return true;
   } catch (err) {
     const status = (err as { statusCode?: number }).statusCode;
