@@ -60,7 +60,7 @@ beforeEach(() => {
 function subscription() {
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();
-  return JSON.stringify({ endpoint: `https://push.example/${randomBytes(8).toString('hex')}`, keys: { p256dh: ecdh.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') } });
+  return JSON.stringify({ endpoint: `https://fcm.googleapis.com/fcm/send/${randomBytes(8).toString('hex')}`, keys: { p256dh: ecdh.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') } });
 }
 
 async function setup() {
@@ -88,6 +88,11 @@ describe('push notifications', () => {
     const { a, b, text } = await setup();
     expect((await b.req('POST', '/push/devices', { platform: 'web', token: 'not json at all' })).status).toBe(400);
     expect((await b.req('POST', '/push/devices', { platform: 'web', token: JSON.stringify({ endpoint: 'http://insecure.example/x', keys: { p256dh: 'aaaaaaaaaaaa', auth: 'bbbbbbbbbb' } }) })).status).toBe(400);
+    for (const endpoint of ['https://127.0.0.1/x', 'https://fcm.googleapis.com.evil.example/x', 'https://fcm.googleapis.com:8443/x', 'https://user@fcm.googleapis.com/x']) {
+      const sub = JSON.parse(subscription());
+      sub.endpoint = endpoint;
+      expect((await b.req('POST', '/push/devices', { platform: 'web', token: JSON.stringify(sub) })).status).toBe(400);
+    }
     expect((await b.req('POST', '/push/devices', { platform: 'web', token: subscription() })).status).toBe(200);
 
     await send(a, text.id, 'tab is open');
