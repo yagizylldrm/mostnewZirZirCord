@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { badRequest } from '../lib/errors';
-import { fcmEnabled, webPushEnabled } from './push';
+import { fcmEnabled, isTrustedPushEndpoint, webPushEnabled } from './push';
 
 const deviceSchema = z.object({
   platform: z.enum(['web', 'android']),
@@ -12,7 +12,7 @@ const deviceSchema = z.object({
 
 /** A browser PushSubscription: only https push services, with the keys Web Push needs. */
 const webSubscription = z.object({
-  endpoint: z.string().url().startsWith('https://'),
+  endpoint: z.string().url().refine(isTrustedPushEndpoint, 'Untrusted push endpoint'),
   keys: z.object({ p256dh: z.string().min(10).max(200), auth: z.string().min(8).max(100) }),
 });
 
