@@ -13,6 +13,7 @@ export const hashBotToken = (token: string) => createHash('sha256').update(token
 
 interface CachedBot {
   botId: string;
+  tokenId: string;
   ownerId: string;
   scopes: string[];
   until: number;
@@ -38,7 +39,7 @@ export function forgetBot(botId: string) {
 async function loadToken(tokenHash: string) {
   return prisma.botToken.findUnique({
     where: { tokenHash },
-    select: { botId: true, bot: { select: { ownerId: true, scopes: true, user: { select: { deletedAt: true } }, owner: { select: { deletedAt: true } } } } },
+    select: { id: true, botId: true, bot: { select: { ownerId: true, scopes: true, user: { select: { deletedAt: true } }, owner: { select: { deletedAt: true } } } } },
   });
 }
 
@@ -61,7 +62,7 @@ export async function verifyBotToken(token: string): Promise<AuthContext | null>
       return null;
     }
     if (cache.size > 5000) cache.clear();
-    hit = { botId: row.botId, ownerId: row.bot.ownerId, scopes: row.bot.scopes, until: Date.now() + CACHE_MS };
+    hit = { botId: row.botId, tokenId: row.id, ownerId: row.bot.ownerId, scopes: row.bot.scopes, until: Date.now() + CACHE_MS };
     if (epoch === started) cache.set(tokenHash, hit);
   }
   // lastUsedAt at most every 10 minutes per token (no database write per request).
@@ -76,7 +77,7 @@ export async function verifyBotToken(token: string): Promise<AuthContext | null>
     userId: hit.botId,
     deviceHash: hashDevice(`bot:${hit.botId}`),
     issuedAt: Date.now(),
-    bot: { ownerId: hit.ownerId, scopes: hit.scopes },
+    bot: { ownerId: hit.ownerId, scopes: hit.scopes, tokenId: hit.tokenId },
   };
 }
 

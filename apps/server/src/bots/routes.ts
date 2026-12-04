@@ -23,6 +23,7 @@ import { deleteUserAccount } from '../users/deletion';
 import { forgetBot, hashBotToken, newBotToken } from './auth';
 import { botAccessAll, botRooms, refreshBotAccess } from './gateway';
 import { requireBotScope } from './access';
+import { kickFromSessionVoice } from '../voice/livekit';
 
 const botInclude = { user: true, token: { select: { last4: true } } } as const;
 type BotRow = Awaited<ReturnType<typeof loadOwnBot>>;
@@ -218,6 +219,9 @@ export async function botRoutes(app: FastifyInstance) {
     });
     forgetBot(id);
     app.io.in([rooms.user(id), botRooms.bot(id)]).disconnectSockets(true);
+    // Voice too: a connected participant would otherwise stay with the old credentials.
+    const voiceSessions = await prisma.sessionBot.findMany({ where: { botId: id }, select: { sessionId: true } });
+    await Promise.all(voiceSessions.map((v) => kickFromSessionVoice(v.sessionId, id)));
     await audit({ actorId: req.auth.userId, action: 'bot.token_rotated', targetId: id });
     return { bot: toBotDTO((await loadOwnBot(req.auth.userId, id))!), token };
   });

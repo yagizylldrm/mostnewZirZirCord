@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { TrackSource } from 'livekit-server-sdk';
 import { parseRoomName, webhookReceiver } from './livekit';
+import { isBotParticipant, reconcileBotParticipant } from '../bots/voice';
 
 /** LiveKit tells us who joins/leaves voice rooms → we broadcast voice occupancy. */
 export async function voiceWebhookRoutes(app: FastifyInstance) {
@@ -19,7 +20,14 @@ export async function voiceWebhookRoutes(app: FastifyInstance) {
     const identity = event.participant?.identity;
     switch (event.event) {
       case 'participant_joined':
-        if (identity) await app.hub.setVoiceParticipant(sessionId, channelId, identity, true);
+        if (identity) {
+          await app.hub.setVoiceParticipant(sessionId, channelId, identity, true);
+          // Bots: re-check access now that they're connected (a token can outlive a revocation
+          // by up to its 2-minute lifetime). Removed at once if they may no longer be here.
+          if (event.participant && (await isBotParticipant(event.participant))) {
+            await reconcileBotParticipant(sessionId, channelId, event.participant);
+          }
+        }
         break;
       case 'participant_left':
         if (identity) {

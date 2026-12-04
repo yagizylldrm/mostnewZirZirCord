@@ -33,7 +33,8 @@ services:
       - ./infra/seaweed-s3.json:/etc/seaweedfs/s3.json:ro
 
   livekit:
-    image: livekit/livekit-server:latest
+    # Pinned (dev + CI only; production is infra/docker-compose.prod.yml and is not changed here).
+    image: livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
     command: --config /etc/livekit.yaml --node-ip ${LIVEKIT_NODE_IP:-127.0.0.1}
     ports:
       - "${LIVEKIT_BIND:-127.0.0.1}:7880:7880"   # signalling (WebSocket); LIVEKIT_BIND=0.0.0.0 for phones on the LAN

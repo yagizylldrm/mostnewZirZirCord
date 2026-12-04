@@ -19,8 +19,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 0B Refresh token families, revocation, account security | merged | `fix/security-0b` / #25 | `edfa96e` |
 | 0D Deploy config safety, bot auth base | merged | `fix/security-0d` / #26 | `b6a9c4b` |
 | 1 Bot core | merged | `feat/bots-core` / #27 | `98cf618` |
-| 2 Gateway, REST, SDK | in progress | `feat/bots-gateway` | |
-| 3 Voice bots | pending | | |
+| 2 Gateway, REST, SDK | merged | `feat/bots-gateway` / #28 | `2f2bbb2` |
+| 3 Voice bots | in progress | `feat/bots-voice` | |
 | 4 Slash commands | pending | | |
 | 5 Webhooks | pending | | |
 | 6 Bot ecosystem | pending | | |
@@ -153,18 +153,29 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 **Review (Codex):** round 1 — P0 bot removal could delete a person's membership; P1 join vs owner-cleanup race; P1 token cache refilled by a lookup overlapping rotation; P2 rate-limit key not normalised, orphan bots on concurrent owner deletion, scope edits not reaching session requests, bot-only managers without UI. Round 2 — P1 direct bot ban not serialised with joins; P1 scope edit overwriting a concurrent revoke; P1 bot settings authorised by comparing with stored values; P2 bot-only manager toggles failing. All fixed; verification of `c0ee3fd`: MERGE-OK.
 
 
-### 2 Gateway, REST, SDK (in progress)
+### 2 Gateway, REST, SDK (#28, merged `2f2bbb2`)
 - Bot sockets authenticate with the bot token (`auth.token`, client `bot/<version>`); a person's token never works there and a bot token never works on a person's connection.
 - Bot sockets never join people's rooms (`s:`, `c:`, `u:`); they get events only through bot rooms (`bs:`, `bm:<session>:<channel>`, `bmem:`, `bv:`) they are in while their effective scopes cover them (`apps/server/src/bots/gateway.ts`). Owner membership and bans are re-checked as on REST.
 - Room changes per bot run one at a time and re-read the database (no stale apply). Refreshed on grant, removal, allowBots, scope edits, channel create/update/delete, channel ban/unban; session close drops the session.
 - Receive-only connection: no handlers, flood disconnect, 2 connections per bot, `bot:error` before closing.
 - REST for bots: message edit/delete/reactions, member list (`members.read`), `/bots/@me/sessions`.
 - SDK `packages/bot-sdk`: typed events, REST helpers, reconnect with backoff, Retry-After, `ZirZirApiError`; example `examples/ping-bot.ts`. Not published.
-- Tests: `bot-gateway.test.ts`, `bot-sdk.test.ts`; server suite 148/148.
+- Tests: `bot-gateway.test.ts`, `bot-sdk.test.ts`; server suite 158/158 at merge.
+- Review (Codex): round 1 — P1 voice channel bans not filtering voice events; P1 write-only bots reading reactions via REST answers; P1 failed deletion leaving sockets; P2 socket token throttling, SDK refusal handling, broken JSON as success. Round 2 — P1 deletion disconnect order; P1 failed refresh keeping rooms; P2 SDK rate_limited retry, refresh/close overlap, queued work for gone sockets, react() shape. Verification — P1 session-wide refresh fail-open; P2 route disconnect order, closed marker after failed teardown. All fixed; final verification of `c3bf010`: MERGE-OK.
+
+### 3 Voice bots (in progress)
+- `POST /channels/:id/voice-token` open to bots with `voice.connect`, only while a person is present; grants: subscribe = `voice.listen`, publish = `voice.speak` (microphone only, removed by server mute), no data; TTL 2 min; metadata `bot: true`.
+- `bots/voice.ts`: `syncBotVoice` makes LiveKit match current access (remove / update permission) for rooms the bot could be in (token issued since start, or listed in voice occupancy). Runs after every access refresh, on server mute, on `participant_joined` (signed webhook), on token rotation (kick), and when a set session goes to sleep (no person left).
+- SDK subpath `@zirzircord/bot-sdk/voice` (`VoiceConnection`: join, player, incoming audio, disconnected) on `@livekit/rtc-node` 1.2.3, verified against LiveKit server 1.13.11; example `examples/music-bot.ts` (ffmpeg, files only from MUSIC_DIR).
+- Dev/CI LiveKit image pinned to `v1.13.11@sha256:25cd…3d20` (production compose untouched).
+- Tests: `bot-voice.test.ts` against the local LiveKit (real connections): token grants, speak revocation in LiveKit, removal on scope revoke / bot removal / token rotation, webhook re-check, sleeping session; server suite 163/163.
+- Review round 1 (Codex): P1 `voice.listen` also covers video in LiveKit (no audio-only subscribe right) → scope text and docs now say so; P1 deleted rooms skipped the join re-check; P1 concurrent voice syncs could restore revoked rights → all voice syncs queued per bot; P1 failed LiveKit calls dropped → strict errors + periodic re-check of every bot participant; P1 voice tokens survived API token rotation → `gen` in metadata, checked on join and periodically; P1/P2 music example: symlinks, whole-file buffering, cross-session commands; P2 people's voice-token rate limit lowered by mistake → only bots get 20/min.
+- Known limits: recording by a bot owner can't be prevented; `voice.listen` includes cameras/screens; removals wait for LiveKit if it is down (then repaired by the periodic check).
 
 ## Follow-ups (not blocking)
+- Audio-only listening for bots: publisher-side subscription permissions in the people's clients (old clients wouldn't enforce) or an audio relay. Architecture decision for the user.
 - Required status checks on `main` (repository setting, the user's call).
 - ESLint (separate PR).
 - Deterministic concurrency tests (paused lookups) for token rotation and owner deletion (Faz 1 review P2).
-- Pin the LiveKit server image before Faz 3. The production version must not be changed without approval.
+- Production LiveKit runs `livekit/livekit-server:latest` (infra/docker-compose.prod.yml). Pinning it (e.g. to v1.13.11, tested here) needs the user's approval and a deploy; not changed.
 - Features that stay on `feat/security-patches`, each as its own PR later: Prisma 7, 2FA, password reset, message search, read sync.
