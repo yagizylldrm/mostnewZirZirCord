@@ -310,10 +310,10 @@ export function ContextMenu({
 }
 
 /** Marks a bot account next to its name. */
-export function BotBadge() {
+export function BotBadge({ webhook = false }: { webhook?: boolean }) {
   return (
-    <span className="shrink-0 rounded bg-brand px-1 text-[10px] leading-4 font-bold text-white" title="Bot account">
-      BOT
+    <span className="shrink-0 rounded bg-brand px-1 text-[10px] leading-4 font-bold text-white" title={webhook ? 'Webhook: posts from an outside service' : 'Bot account'}>
+      {webhook ? 'WEBHOOK' : 'BOT'}
     </span>
   );
 }

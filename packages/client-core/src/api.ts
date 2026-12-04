@@ -5,6 +5,8 @@ import type {
   BotDTO,
   SessionBotDTO,
   SessionCommandDTO,
+  WebhookDTO,
+  WebhookSecrets,
   ChannelDTO,
   CreateChannelInput,
   CreateUploadInput,
@@ -479,6 +481,24 @@ export class ApiClient {
   /** Slash commands of the bots that work in this session. */
   sessionCommands(sessionId: string) {
     return this.request<{ commands: SessionCommandDTO[] }>('GET', `/sessions/${sessionId}/commands`).then((r) => r.commands);
+  }
+  listWebhooks(channelId: string) {
+    return this.request<{ webhooks: WebhookDTO[] }>('GET', `/channels/${channelId}/webhooks`).then((r) => r.webhooks);
+  }
+  createWebhook(channelId: string, input: { name: string; signing: boolean }) {
+    return this.request<WebhookSecrets>('POST', `/channels/${channelId}/webhooks`, input);
+  }
+  renameWebhook(id: string, name: string) {
+    return this.request<{ webhook: WebhookDTO }>('PATCH', `/webhooks/${id}`, { name });
+  }
+  rotateWebhookUrl(id: string) {
+    return this.request<WebhookSecrets>('POST', `/webhooks/${id}/url`);
+  }
+  setWebhookSigning(id: string, enabled: boolean) {
+    return this.request<WebhookSecrets>('POST', `/webhooks/${id}/signing`, { enabled });
+  }
+  deleteWebhook(id: string) {
+    return this.request('DELETE', `/webhooks/${id}`);
   }
   runCommand(channelId: string, input: { botId: string; name: string; options: Record<string, string | number | boolean> }) {
     return this.request<{ interactionId: string }>('POST', `/channels/${channelId}/commands`, input);

@@ -305,7 +305,7 @@ function MessageRow(p: {
             <button onClick={openProfile} className={cx('font-semibold hover:underline', roleColor)} style={customColor ? { color: customColor } : undefined}>
               {name}
             </button>
-            {author?.user.isBot && <BotBadge />}
+            {author?.user.isBot && <BotBadge webhook={author.user.isWebhook} />}
             <span className="text-xs text-faint">{formatTime(p.m.createdAt)}</span>
           </div>
         )}

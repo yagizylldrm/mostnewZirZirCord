@@ -29,7 +29,7 @@ export function MemberList() {
             >
               {memberName(view, m.user.id)}
             </span>
-            {m.user.isBot && <BotBadge />}
+            {m.user.isBot && <BotBadge webhook={m.user.isWebhook} />}
             {isHost && <Crown size={14} className="shrink-0 text-brand-2" aria-label="Host" />}
             {m.serverMuted && <MicOff size={13} className="shrink-0 text-danger" aria-label="Muted by a moderator" />}
             {m.timeoutUntil && new Date(m.timeoutUntil).getTime() > Date.now() && (

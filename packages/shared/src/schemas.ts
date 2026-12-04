@@ -270,3 +270,16 @@ export const interactionRespondSchema = z.object({
   content: z.string().trim().min(1).max(LIMITS.message),
   ephemeral: z.boolean().default(false),
 });
+
+// ------------------------------------------------------------------ channel webhooks
+
+export const MAX_WEBHOOKS_PER_CHANNEL = 10;
+export const createWebhookSchema = z.object({
+  name: personName(LIMITS.displayName),
+  /** Also create a signing secret for GitHub-style signed deliveries. */
+  signing: z.boolean().default(false),
+});
+export const updateWebhookSchema = z.object({ name: personName(LIMITS.displayName) });
+export const webhookSigningSchema = z.object({ enabled: z.boolean() });
+/** What an outside service posts to a webhook URL. */
+export const executeWebhookSchema = z.object({ content: z.string().trim().min(1).max(LIMITS.message) });

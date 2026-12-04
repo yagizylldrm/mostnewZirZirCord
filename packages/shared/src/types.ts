@@ -20,6 +20,8 @@ export interface PublicUser {
   isDeleted: boolean;
   /** A bot account (shown with a BOT badge). Missing on servers before bots. */
   isBot?: boolean;
+  /** A channel webhook's account (also isBot): posts come from an outside service. */
+  isWebhook?: boolean;
 }
 
 /** The signed-in user's own profile (includes private fields). */
@@ -307,6 +309,28 @@ export interface CommandResponse {
   channelId: string;
   bot: PublicUser;
   content: string;
+}
+
+/** A channel webhook (its secrets are only ever shown once, when created or rotated). */
+export interface WebhookDTO {
+  id: string;
+  channelId: string;
+  user: PublicUser;
+  /** Last 4 characters of the URL secret. */
+  urlLast4: string;
+  /** GitHub-style HMAC signing secret configured (checked on the /github URL). */
+  signing: boolean;
+  signingLast4: string | null;
+  createdById: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** Answer to create/rotate: the secret parts, shown this once. */
+export interface WebhookSecrets {
+  webhook: WebhookDTO;
+  url?: string;
+  signingSecret?: string;
 }
 
 /** What a bot can see in one session (sent on connect and whenever it changes). */

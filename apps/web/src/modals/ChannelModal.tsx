@@ -1,12 +1,15 @@
-import { AUDIO_PRESETS, type AudioPreset } from '@zirzircord/shared';
+import { AUDIO_PRESETS, type AudioPreset, can } from '@zirzircord/shared';
+import { myActor } from '@zirzircord/client-core';
+import { ChannelWebhooks } from './ChannelWebhooks';
 import { Hash, Volume2 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { Button, Field, Modal, cx, inputCls } from '../components/ui';
 import { closeModal, useApp, zz } from '../lib/zz';
 
 export function ChannelModal({ type: createType, channelId }: { type?: 'TEXT' | 'VOICE'; channelId?: string }) {
-  const { sessionId, existing } = useApp((s) => ({
+  const { sessionId, existing, mayWebhooks } = useApp((s) => ({
     sessionId: s.activeSessionId!,
+    mayWebhooks: !!s.sessions[s.activeSessionId!] && can(myActor(s.sessions[s.activeSessionId!], s.me!.id), 'session.manageWebhooks'),
     existing: channelId ? s.sessions[s.activeSessionId!]?.channels.find((c) => c.id === channelId) : undefined,
   }));
   const type = existing?.type ?? createType ?? 'TEXT';
@@ -77,6 +80,12 @@ export function ChannelModal({ type: createType, channelId }: { type?: 'TEXT' | 
           </Button>
         </div>
       </form>
+      {existing && existing.type === 'TEXT' && mayWebhooks && (
+        <div className="mt-6 border-t border-line pt-4">
+          <div className="mb-2 font-semibold">Webhooks</div>
+          <ChannelWebhooks channelId={existing.id} />
+        </div>
+      )}
     </Modal>
   );
 }

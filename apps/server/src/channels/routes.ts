@@ -12,6 +12,7 @@ import { rooms } from '../sessions/hub';
 import { refreshBotAccess, refreshSessionBots } from '../bots/gateway';
 import { requireBotScope } from '../bots/access';
 import { botVoiceRights, noteBotVoiceToken } from '../bots/voice';
+import { deleteWebhookAccounts } from '../webhooks/routes';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
 import { syncRoomSoon } from '../voice/sync';
@@ -102,6 +103,7 @@ export async function channelRoutes(app: FastifyInstance) {
       where: { message: { channelId: id } },
       select: { storageKey: true, thumbnailKey: true },
     });
+    await deleteWebhookAccounts(app.io, { channelId: id });
     await prisma.channel.delete({ where: { id } });
     if (channel.type === 'VOICE') {
       await deleteRoom(roomName(channel.sessionId, id));

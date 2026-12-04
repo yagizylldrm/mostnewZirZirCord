@@ -35,6 +35,7 @@ export function toPublicUser(u: User): PublicUser {
     isGuest: u.isGuest,
     isDeleted: u.deletedAt !== null,
     isBot: u.isBot,
+    ...(u.isWebhook ? { isWebhook: true } : {}),
   };
 }
 
