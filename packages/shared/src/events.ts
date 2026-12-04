@@ -1,5 +1,7 @@
 import type {
   BotReady,
+  CommandInvocation,
+  CommandResponse,
   BotSessionAccess,
   ChannelDTO,
   MemberDTO,
@@ -57,6 +59,10 @@ export interface ServerToClientEvents {
   'bot:session_removed': (p: { sessionId: string }) => void;
   /** Bot connections only: why the server is about to close this connection. */
   'bot:error': (p: { error: string; message: string }) => void;
+  /** Bot connections only: someone ran one of the bot's commands. */
+  'command:invoke': (p: CommandInvocation) => void;
+  /** To the person who ran a command: an answer only they see. */
+  'command:response': (p: CommandResponse) => void;
 }
 
 /** Events clients send to the server. */

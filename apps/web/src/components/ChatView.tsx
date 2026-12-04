@@ -225,7 +225,9 @@ function MessageRow(p: {
   const me = useApp((s) => s.me!.id);
   const mentionsMe = p.m.mentions.includes(me) || p.m.mentionsEveryone;
   const timedOut = isTimedOut(view?.members[me]?.timeoutUntil);
-  const canReact = !p.m.pending && !timedOut;
+  // Pending and ephemeral (bot answers only I see) messages aren't on the server: no actions.
+  const inert = !!p.m.pending || !!p.m.ephemeral;
+  const canReact = !inert && !timedOut;
   const [picker, setPicker] = useState<null | { below: boolean }>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const react = (emoji: string) => void zz.toggleReaction(p.m.channelId, p.m.id, emoji);
@@ -265,7 +267,7 @@ function MessageRow(p: {
   ];
   // Keep the browser's own menu for links, images and video (open / save), and while editing.
   const onContextMenu = (e: React.MouseEvent) => {
-    if (editing || p.m.pending || (e.target as HTMLElement).closest('a,img,video,audio,textarea,input')) return;
+    if (editing || inert || (e.target as HTMLElement).closest('a,img,video,audio,textarea,input')) return;
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY });
   };
@@ -352,6 +354,7 @@ function MessageRow(p: {
           </div>
         )}
         {!!p.m.reactions?.length && <Reactions m={p.m} sessionId={p.sessionId} me={me} disabled={!canReact} onToggle={react} onMore={openPicker} />}
+        {p.m.ephemeral && <div className="text-[11px] text-faint">Only you can see this · it goes away when you reload</div>}
         {p.m.pending && !p.m.failed && <div className="text-[11px] text-faint">Sending…</div>}
         {p.m.failed && (
           <div className="mt-0.5 flex items-center gap-2 text-xs text-danger">
@@ -369,7 +372,7 @@ function MessageRow(p: {
         className={cx(
           'absolute -top-3 right-4 items-center rounded-md border border-line bg-side shadow',
           picker ? 'flex' : 'hidden',
-          !p.m.pending && 'group-hover:flex',
+          !inert && 'group-hover:flex',
         )}
       >
         {canReact && (

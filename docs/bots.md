@@ -79,6 +79,20 @@ await bot.connect();
 
 It reconnects with backoff, retries 429/503 after `Retry-After`, and throws `ZirZirApiError` (`status`, `code`). See `packages/bot-sdk/examples/`.
 
+## Slash commands
+A bot registers up to 25 commands (`PUT /bots/@me/commands`, the whole list at once; `GET` reads it). Each has a name (`a-z 0-9 - _`, max 32), a description and up to 10 options of type `string`, `integer`, `boolean` or `user` (required ones first).
+
+- People see the commands of bots that currently work in the session (`GET /sessions/:id/commands`) and run them from the message box: type `/`, pick one, add values (`/roll 20` or `/roll sides:20`).
+- `POST /channels/:id/commands` checks the values against the command (types, required, no unknown options; `user` must be a member) and sends `command:invoke` to the bot, only if the bot can see that channel and is connected (`bot_offline` otherwise). Bots can't run commands.
+- The bot answers within 15 minutes, up to 5 times, with `POST /interactions/:id/respond`: a message in the channel (needs `messages.write`), or `ephemeral: true` to show it only to the person who ran it (not stored). Access is checked again when it answers; another bot can't answer.
+
+```ts
+await bot.setCommands([{ name: 'roll', description: 'Roll a die', options: [{ name: 'sides', description: 'Sides', type: 'integer', required: false }] }]);
+bot.on('commandInvoke', (i) => i.name === 'roll' && i.reply(`🎲 ${1 + Math.floor(Math.random() * Number(i.options.sides ?? 6))}`));
+```
+
+See `packages/bot-sdk/examples/command-bot.ts`.
+
 ## Voice
 A bot with `voice.connect` gets a LiveKit token from `POST /channels/:id/voice-token`, like a person, but:
 

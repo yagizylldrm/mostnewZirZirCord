@@ -4,6 +4,7 @@ import type {
   BanDTO,
   BotDTO,
   SessionBotDTO,
+  SessionCommandDTO,
   ChannelDTO,
   CreateChannelInput,
   CreateUploadInput,
@@ -474,6 +475,13 @@ export class ApiClient {
   }
   removeSessionBot(sessionId: string, botId: string) {
     return this.request('DELETE', `/sessions/${sessionId}/bots/${botId}`);
+  }
+  /** Slash commands of the bots that work in this session. */
+  sessionCommands(sessionId: string) {
+    return this.request<{ commands: SessionCommandDTO[] }>('GET', `/sessions/${sessionId}/commands`).then((r) => r.commands);
+  }
+  runCommand(channelId: string, input: { botId: string; name: string; options: Record<string, string | number | boolean> }) {
+    return this.request<{ interactionId: string }>('POST', `/channels/${channelId}/commands`, input);
   }
 
   async updateSession(id: string, input: UpdateSessionInput) {

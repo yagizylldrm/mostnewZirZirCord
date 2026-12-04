@@ -20,8 +20,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 0D Deploy config safety, bot auth base | merged | `fix/security-0d` / #26 | `b6a9c4b` |
 | 1 Bot core | merged | `feat/bots-core` / #27 | `98cf618` |
 | 2 Gateway, REST, SDK | merged | `feat/bots-gateway` / #28 | `2f2bbb2` |
-| 3 Voice bots | in progress | `feat/bots-voice` | |
-| 4 Slash commands | pending | | |
+| 3 Voice bots | merged | `feat/bots-voice` / #29 | `deadd9a` |
+| 4 Slash commands | in progress | `feat/bots-commands` | |
 | 5 Webhooks | pending | | |
 | 6 Bot ecosystem | pending | | |
 
@@ -163,16 +163,27 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - Tests: `bot-gateway.test.ts`, `bot-sdk.test.ts`; server suite 158/158 at merge.
 - Review (Codex): round 1 — P1 voice channel bans not filtering voice events; P1 write-only bots reading reactions via REST answers; P1 failed deletion leaving sockets; P2 socket token throttling, SDK refusal handling, broken JSON as success. Round 2 — P1 deletion disconnect order; P1 failed refresh keeping rooms; P2 SDK rate_limited retry, refresh/close overlap, queued work for gone sockets, react() shape. Verification — P1 session-wide refresh fail-open; P2 route disconnect order, closed marker after failed teardown. All fixed; final verification of `c3bf010`: MERGE-OK.
 
-### 3 Voice bots (in progress)
+### 3 Voice bots (#29, merged `deadd9a`)
 - `POST /channels/:id/voice-token` open to bots with `voice.connect`, only while a person is present; grants: subscribe = `voice.listen`, publish = `voice.speak` (microphone only, removed by server mute), no data; TTL 2 min; metadata `bot: true`.
 - `bots/voice.ts`: `syncBotVoice` makes LiveKit match current access (remove / update permission) for rooms the bot could be in (token issued since start, or listed in voice occupancy). Runs after every access refresh, on server mute, on `participant_joined` (signed webhook), on token rotation (kick), and when a set session goes to sleep (no person left).
 - SDK subpath `@zirzircord/bot-sdk/voice` (`VoiceConnection`: join, player, incoming audio, disconnected) on `@livekit/rtc-node` 1.2.3, verified against LiveKit server 1.13.11; example `examples/music-bot.ts` (ffmpeg, files only from MUSIC_DIR).
 - Dev/CI LiveKit image pinned to `v1.13.11@sha256:25cd…3d20` (production compose untouched).
 - Tests: `bot-voice.test.ts` against the local LiveKit (real connections): token grants, speak revocation in LiveKit, removal on scope revoke / bot removal / token rotation, webhook re-check, sleeping session; server suite 163/163.
 - Review round 1 (Codex): P1 `voice.listen` also covers video in LiveKit (no audio-only subscribe right) → scope text and docs now say so; P1 deleted rooms skipped the join re-check; P1 concurrent voice syncs could restore revoked rights → all voice syncs queued per bot; P1 failed LiveKit calls dropped → strict errors + periodic re-check of every bot participant; P1 voice tokens survived API token rotation → `gen` in metadata, checked on join and periodically; P1/P2 music example: symlinks, whole-file buffering, cross-session commands; P2 people's voice-token rate limit lowered by mistake → only bots get 20/min.
+- Review round 2: P1 deleted bots escaping re-checks, old credential getting the new generation, failing room call releasing the queue; P2 concurrent !join. Fixed; verification of `e4d57f9`: MERGE-OK. Suite 170/170 at merge.
 - Known limits: recording by a bot owner can't be prevented; `voice.listen` includes cameras/screens; removals wait for LiveKit if it is down (then repaired by the periodic check).
 
+### 4 Slash commands (in progress)
+- Migration `20261206120000_bot_commands` (additive): `BotCommand` (botId+name, description, options JSON).
+- Bot: `PUT/GET /bots/@me/commands` (≤25 commands, ≤10 options, typed: string/integer/boolean/user, required first).
+- People: `GET /sessions/:id/commands` (only bots that currently work there), `POST /channels/:id/commands` (values checked; bot must see the channel and be connected) → `command:invoke` to the bot.
+- Answers: `POST /interactions/:id/respond` within 15 min, ≤5 times, only by that bot (Redis, atomic count); public needs `messages.write`, `ephemeral` goes only to the caller (`command:response`, not stored). Access re-checked when answering.
+- Web: `/` in the composer lists commands, Tab/Enter picks, `/name args` runs (positional or `key:value`); ephemeral answers shown with "Only you can see this". Old clients: unaffected (no new required fields).
+- SDK: `setCommands`, `commands`, `commandInvoke` event with `Interaction.reply()`; example `examples/command-bot.ts`.
+- Tests: `bot-commands.test.ts` (server), `commands.test.ts` (shared parsing/schemas); server 174/174, shared 69/69. Checked in the browser against a local dev server (separate `zirzircord_botsui` database): command list, `/roll 20`, ephemeral `/whoami`.
+
 ## Follow-ups (not blocking)
+- Mobile app: slash command picker and ephemeral answers (web only for now; mobile users still see bots' public answers).
 - Audio-only listening for bots: publisher-side subscription permissions in the people's clients (old clients wouldn't enforce) or an audio relay. Architecture decision for the user.
 - Required status checks on `main` (repository setting, the user's call).
 - ESLint (separate PR).

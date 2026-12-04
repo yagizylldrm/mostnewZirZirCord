@@ -1,4 +1,4 @@
-import { LIMITS, canMentionEveryone, mentionToken, parseFormat } from '@zirzircord/shared';
+import { CommandArgsError, LIMITS, canMentionEveryone, mentionToken, parseCommandArgs, parseFormat, splitCommandLine, type SessionCommandDTO } from '@zirzircord/shared';
 import { listedMembers, memberName, type OutgoingFile, myActor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { FileText, Mic, PlusCircle, Send, Smile, Square, Sticker, Trash2, X } from 'lucide-react';
@@ -85,6 +85,98 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
     }
     return out;
   };
+  // Slash commands of the session's bots: loaded when a line starts with "/", refreshed after a minute.
+  const [commands, setCommands] = useState<{ sessionId: string; list: SessionCommandDTO[]; at: number } | null>(null);
+  const currentSession = useRef(p.sessionId);
+  currentSession.current = p.sessionId;
+  const runningCommand = useRef(false);
+  const [cmdIndex, setCmdIndex] = useState(0);
+  const loadingCommands = useRef<Promise<SessionCommandDTO[]> | null>(null);
+  /** Command name → the bot whose command was picked from the list (never switched silently). */
+  const chosenBot = useRef(new Map<string, string>());
+  useEffect(() => {
+    setCommands(null);
+    loadingCommands.current = null;
+    chosenBot.current.clear();
+  }, [p.sessionId]);
+  const loadCommands = (): Promise<SessionCommandDTO[]> => {
+    const sessionId = p.sessionId;
+    if (commands && commands.sessionId === sessionId && Date.now() - commands.at < 60_000) return Promise.resolve(commands.list);
+    if (loadingCommands.current) return loadingCommands.current;
+    const run = zz.api.sessionCommands(sessionId).then((list) => {
+      // A slow answer for a session I've left is ignored (it must not fill another session's list).
+      if (currentSession.current !== sessionId) throw new Error('The session changed; try again.');
+      setCommands({ sessionId, list, at: Date.now() });
+      return list;
+    });
+    loadingCommands.current = run;
+    void run
+      .finally(() => {
+        if (loadingCommands.current === run) loadingCommands.current = null;
+      })
+      .catch(() => {});
+    return run;
+  };
+  const cmdQuery = /^\/([a-z0-9_-]*)$/.exec(text)?.[1];
+  const cmdSuggestions = cmdQuery !== undefined && commands && commands.sessionId === p.sessionId ? commands.list.filter((c) => c.name.startsWith(cmdQuery)).slice(0, 8) : [];
+  const pickCommand = (i: number) => {
+    const c = cmdSuggestions[i];
+    if (!c) return;
+    chosenBot.current.set(c.name, c.bot.id);
+    pendingCaret.current = c.name.length + 2;
+    setText(`/${c.name} `);
+    setCmdIndex(0);
+  };
+  /**
+   * Runs "/name args" as a bot command. Never turns it into a public message: unknown commands,
+   * an ambiguous name, a changed command list or bad values keep the draft and say why.
+   * ("//text" sends "/text" as a normal message.)
+   */
+  const runCommandLine = async (line: string) => {
+    if (runningCommand.current) return; // one at a time: Enter twice doesn't run it twice
+    runningCommand.current = true;
+    try {
+      await runCommandLineNow(line);
+    } finally {
+      runningCommand.current = false;
+    }
+  };
+  const runCommandLineNow = async (line: string) => {
+    const parts = splitCommandLine(line)!;
+    let list: SessionCommandDTO[];
+    try {
+      list = await loadCommands();
+    } catch {
+      return zz.notify("Couldn't load this session's commands. Your message wasn't sent.", 'error');
+    }
+    const matches = list.filter((c) => c.name === parts.name);
+    const chosen = chosenBot.current.get(parts.name);
+    const cmd = chosen ? matches.find((c) => c.bot.id === chosen) : matches.length === 1 ? matches[0] : undefined;
+    if (!cmd) {
+      if (chosen) return zz.notify(`The bot you picked no longer has /${parts.name}. Pick it again from the list.`, 'error');
+      if (matches.length > 1) return zz.notify(`Several bots have /${parts.name}: pick one from the list.`, 'error');
+      return zz.notify(`There's no /${parts.name} command here. To send it as text, start with //.`, 'error');
+    }
+    let options: Record<string, string>;
+    try {
+      // "@Name" picked from the mention list → the member's id for `user` options.
+      options = parseCommandArgs(toTokens(parts.rest), cmd.options);
+      for (const o of cmd.options) {
+        if (o.type === 'user' && Object.hasOwn(options, o.name)) options[o.name] = options[o.name].replace(/^<@([0-9a-f-]{36})>$/, '$1');
+      }
+    } catch (err) {
+      if (err instanceof CommandArgsError) return zz.notify(err.message, 'error');
+      throw err;
+    }
+    // Only clear / restore the draft if it is still the line that was run (they may have typed on).
+    setText((t) => (t.trim() === line ? '' : t));
+    try {
+      await zz.api.runCommand(p.channelId, { botId: cmd.bot.id, name: cmd.name, options: { ...options } });
+    } catch (err) {
+      setText((t) => (t === '' ? line : t)); // keep what they typed
+      zz.notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
   const onEmoji = useCallback((emoji: string) => insertAtCaret(emoji), [insertAtCaret]);
   const closePanel = useCallback(() => setPanel(null), []);
   const [, force] = useState(0);
@@ -104,7 +196,13 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   };
 
   const send = async (extra: OutgoingFile[] = []) => {
-    const content = toTokens(text.trim());
+    // Command lines are never sent as messages, with or without files ("//" sends text).
+    if (splitCommandLine(text)) {
+      if (files.length || extra.length) return zz.notify("Commands can't carry files. Remove them, or start with // to send text.", 'error');
+      return void runCommandLine(text.trim());
+    }
+    // "//text" escapes a command: sent as "/text".
+    const content = toTokens((text.trimStart().startsWith('//') ? text.trimStart().slice(1) : text).trim());
     const all = [...files, ...extra];
     if (!content && all.length === 0) return;
     setSending(true);
@@ -173,6 +271,28 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
           </div>
         </div>
       ))}
+      {cmdSuggestions.length > 0 && (
+        <div className="mb-2 overflow-hidden rounded-lg bg-elev py-1 shadow-xl">
+          <div className="px-3 py-1 text-[11px] font-bold tracking-wide text-muted uppercase">Commands</div>
+          {cmdSuggestions.map((c, i) => (
+            <button
+              key={`${c.bot.id}/${c.name}`}
+              onMouseDown={(e) => (e.preventDefault(), pickCommand(i))}
+              className={cx('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm', i === cmdIndex ? 'bg-hover text-fg' : 'text-muted')}
+            >
+              <span className="font-semibold text-fg">/{c.name}</span>
+              {c.options.map((o) => (
+                <span key={o.name} className="rounded bg-side px-1 text-[11px]">
+                  {o.name}
+                  {o.required ? '' : '?'}
+                </span>
+              ))}
+              <span className="min-w-0 flex-1 truncate">{c.description}</span>
+              <span className="shrink-0 text-xs text-faint">{c.bot.displayName}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {suggest && suggestions.length > 0 && (
         <div className="mb-2 overflow-hidden rounded-lg bg-elev py-1 shadow-xl">
           <div className="px-3 py-1 text-[11px] font-bold tracking-wide text-muted uppercase">Mention</div>
@@ -259,10 +379,25 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
               onPaste={onPaste}
               onChange={(e) => {
                 setText(e.target.value);
+                if (e.target.value.startsWith('/')) loadCommands().catch(() => {});
+                setCmdIndex(0);
                 updateSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
                 zz.sendTyping(p.channelId);
               }}
               onKeyDown={(e) => {
+                if (cmdSuggestions.length) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const d = e.key === 'ArrowDown' ? 1 : -1;
+                    setCmdIndex((cmdIndex + d + cmdSuggestions.length) % cmdSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && cmdQuery !== cmdSuggestions[cmdIndex]?.name)) {
+                    e.preventDefault();
+                    pickCommand(cmdIndex);
+                    return;
+                  }
+                }
                 if (suggest && suggestions.length) {
                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault();

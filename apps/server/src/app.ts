@@ -6,6 +6,7 @@ import { ZodError } from 'zod';
 import { authRoutes } from './auth/routes';
 import { BOT_TOKEN_RE, botFailures, hashBotToken, verifyBotToken } from './bots/auth';
 import { botRoutes } from './bots/routes';
+import { botCommandRoutes } from './bots/commands';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
 import { env } from './env';
@@ -139,6 +140,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(stickerRoutes);
   await app.register(voiceWebhookRoutes);
   await app.register(botRoutes);
+  await app.register(botCommandRoutes);
 
   app.addHook('onClose', async () => {
     hub.stop();
