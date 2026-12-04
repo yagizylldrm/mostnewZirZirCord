@@ -236,6 +236,7 @@ export class ZirZirClient {
 
   /** Leaves every open session and disconnects, so another account can take over. */
   private async teardown() {
+    this.ephemeral.clear(); // private bot answers belong to the account that got them
     const sids = Object.keys(this.state.sessions);
     await Promise.all(
       sids.map(
@@ -470,11 +471,18 @@ export class ZirZirClient {
    * Bot answers only I see exist only here: kept per channel (last 20) so a history load or a
    * reconnect refresh doesn't lose them, and shown once the channel is loaded.
    */
-  private ephemeral = new Map<string, LocalMessage[]>();
+  private ephemeral = new Map<string, { owner: string | undefined; items: LocalMessage[] }>();
   private addEphemeral(m: LocalMessage) {
-    const list = [...(this.ephemeral.get(m.channelId) ?? []), m].slice(-20);
-    this.ephemeral.set(m.channelId, list);
+    const owner = this.state.me?.id;
+    const cur = this.ephemeral.get(m.channelId);
+    const items = [...(cur && cur.owner === owner ? cur.items : []), m].slice(-20);
+    this.ephemeral.set(m.channelId, { owner, items });
     this.upsertMessage(m);
+  }
+  /** This account's private answers for a channel. */
+  private ephemeralFor(channelId: string) {
+    const cur = this.ephemeral.get(channelId);
+    return cur && cur.owner === this.state.me?.id ? cur.items : [];
   }
 
   private upsertMessage(m: LocalMessage, updateOnly = false) {
@@ -699,8 +707,9 @@ export class ZirZirClient {
       this.set((s) => {
         // Keep our own unsent / failed messages across reloads (e.g. after a reconnect).
         const local = (s.messages[channelId]?.items ?? []).filter((x) => x.pending !== undefined);
-        const eph = this.ephemeral.get(channelId) ?? [];
-        return { messages: { ...s.messages, [channelId]: { items: [...r.messages, ...eph, ...local], hasMore: r.hasMore, loaded: true, loading: false } } };
+        // Private answers go back in time order among the history (they're kept only here).
+        const merged = [...r.messages, ...this.ephemeralFor(channelId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return { messages: { ...s.messages, [channelId]: { items: [...merged, ...local], hasMore: r.hasMore, loaded: true, loading: false } } };
       });
     } catch (e) {
       this.set((s) => ({ messages: { ...s.messages, [channelId]: { items: [], hasMore: false, loaded: false, loading: false } } }));
