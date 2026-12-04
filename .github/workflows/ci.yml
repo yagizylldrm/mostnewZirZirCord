@@ -79,8 +79,10 @@ jobs:
           persist-credentials: false
 
       # gitleaks with our rules (.gitleaks.toml: defaults + zzb_ bot tokens + zzw_ webhook secrets).
+      # --diff-merges=separate: also scan what merge commits change (e.g. a conflict resolution).
       - name: gitleaks
         run: |
           docker run --rm -v "$PWD":/repo -w /repo \
             ghcr.io/gitleaks/gitleaks@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854 \
-            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 .
+            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
+            --log-opts="--all --full-history --diff-merges=separate" .
