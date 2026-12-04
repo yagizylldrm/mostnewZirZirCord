@@ -31,6 +31,7 @@ import { findMemberActor, isSessionBanned, requireMember } from './access';
 import { joinSessionAsBot, removeBotFromSession, removeOwnersBotsFromSession } from '../bots/routes';
 import { rooms } from './hub';
 import { botRooms, refreshSessionBots } from '../bots/gateway';
+import { syncBotVoice } from '../bots/voice';
 
 const sid = z.object({ id: z.string().uuid() });
 
@@ -47,6 +48,8 @@ export async function applyServerMute(app: App, sessionId: string, userId: strin
   // The database is the source of truth (new voice tokens read it), so tell the session right
   // away; LiveKit enforcement for anyone already in a voice room follows and can't delay it.
   app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+  // Bots keep their own (narrower) permission set: recompute it instead of the people's one.
+  if (m.user.isBot) return syncBotVoice(sessionId, userId);
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE' }, select: { id: true } });
   await Promise.all(voice.map((c) => setMicAllowed(roomName(sessionId, c.id), userId, !muted)));
 }

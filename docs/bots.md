@@ -79,4 +79,23 @@ await bot.connect();
 
 It reconnects with backoff, retries 429/503 after `Retry-After`, and throws `ZirZirApiError` (`status`, `code`). See `packages/bot-sdk/examples/`.
 
-Voice comes in a later phase (see `docs/bot-platform-progress.md`).
+## Voice
+A bot with `voice.connect` gets a LiveKit token from `POST /channels/:id/voice-token`, like a person, but:
+
+- only while **a person is in the session** (bots never keep a session or its voice alive; when the last person leaves, bots are removed from voice);
+- `voice.listen` = it may subscribe to audio; `voice.speak` = it may publish **one microphone track** (no camera, screen or data); a server mute removes speaking;
+- the token lives **2 minutes** (only for connecting). Revoking a scope, removing or banning the bot, banning or removing its owner, rotating the token or deleting the bot removes it from voice or narrows its permission in LiveKit at once;
+- when LiveKit reports the bot joined (`participant_joined`, signed webhook), the server checks its access again and removes it if a token outlived a revocation.
+
+**Limits.** Anything a bot receives can be recorded by its owner; the server can't prevent that. Only grant `voice.listen` to bots you trust. A LiveKit outage delays removals until LiveKit is back (the periodic sync and the join check then catch up).
+
+```ts
+import { VoiceConnection } from '@zirzircord/bot-sdk/voice';
+
+const vc = await VoiceConnection.join(bot, voiceChannelId);
+const player = await vc.createPlayer(48_000, 2);
+await player.play(pcm); // Int16Array, interleaved stereo
+vc.on('disconnected', ({ reason }) => console.log('left voice:', reason));
+```
+
+`packages/bot-sdk/examples/music-bot.ts` plays files with ffmpeg (`!join`, `!play`, `!skip`, `!stop`, `!queue`, `!leave`).

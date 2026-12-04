@@ -10,6 +10,8 @@ import { deleteKeys } from '../lib/storage';
 import { findMemberActor, requireChannelAccess, requireMember } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 import { refreshBotAccess, refreshSessionBots } from '../bots/gateway';
+import { requireBotScope } from '../bots/access';
+import { botVoiceRights, noteBotVoiceToken } from '../bots/voice';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
 import { syncRoomSoon } from '../voice/sync';
@@ -114,11 +116,18 @@ export async function channelRoutes(app: FastifyInstance) {
 
   // ------------------------------------------------------------------ voice
 
-  app.post('/channels/:id/voice-token', auth, async (req): Promise<VoiceTokenResponse> => {
+  app.post('/channels/:id/voice-token', { ...auth, config: { bot: true, rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req): Promise<VoiceTokenResponse> => {
     const { id } = cid.parse(req.params);
     const { channel, session } = await requireChannelAccess(id, req.auth.userId);
     if (channel.type !== 'VOICE') throw badRequest('Not a voice channel');
-    if (session.state !== 'ACTIVE' || !(await app.hub.isPresent(session.id, req.auth.userId))) {
+    const isBot = req.auth.kind === 'bot';
+    let botRights: Awaited<ReturnType<typeof botVoiceRights>> = null;
+    if (isBot) {
+      await requireBotScope(req.auth, session.id, 'voice.connect');
+      // Bots have no presence: they may join only while a person is in the session.
+      botRights = await botVoiceRights(session.id, req.auth.userId, id);
+      if (!botRights) throw forbidden('Bots can join voice only while someone is in the session', 'not_present');
+    } else if (session.state !== 'ACTIVE' || !(await app.hub.isPresent(session.id, req.auth.userId))) {
       throw forbidden('Enter the session before joining voice', 'not_present');
     }
     if (channel.userLimit > 0) {
@@ -135,9 +144,11 @@ export async function channelRoutes(app: FastifyInstance) {
       room,
       userId: user.id,
       name: member.nickname || user.displayName,
-      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl },
+      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl, ...(isBot ? { bot: true } : {}) },
       micAllowed: !member.serverMuted,
+      ...(botRights ? { bot: botRights.rights } : {}),
     });
+    if (isBot) noteBotVoiceToken(session.id, req.auth.userId);
     syncRoomSoon(app.hub, session.id, id);
     return { url: env.LIVEKIT_URL, token, room, audioPreset: channel.audioPreset };
   });

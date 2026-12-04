@@ -16,6 +16,7 @@ import { deleteKeys, deletePrefix } from '../lib/storage';
 import { deleteRoom, roomName } from '../voice/livekit';
 import { clearAccessCache, getSessionRoles, isSessionBanned } from './access';
 import { botRooms, dropSessionForBots, reopenSessionForBots } from '../bots/gateway';
+import { kickBotsFromSessionVoice } from '../bots/voice';
 
 export interface SocketData {
   userId: string;
@@ -44,6 +45,16 @@ const K = {
 };
 
 type CloseReason = 'empty' | 'deleted' | 'expired';
+
+/** Someone (a person: bots never enter) is present in the session. */
+export async function hasPeoplePresent(sessionId: string) {
+  return (await redis.zcard(K.presence(sessionId))) > 0;
+}
+
+/** Whether a user is listed in a voice channel (from LiveKit webhooks and the voice sync). */
+export async function isInVoiceChannel(channelId: string, userId: string) {
+  return (await redis.sismember(K.voice(channelId), userId)) === 1;
+}
 
 export const rooms = {
   session: (sid: string) => `s:${sid}`,
@@ -318,6 +329,8 @@ export class SessionHub {
         const s = await prisma.session.update({ where: { id: sessionId }, data: { state: 'DORMANT' } });
         this.io.to(rooms.session(sessionId)).emit('session:updated', toSessionDTO(s));
       }
+      // Bots can't keep a sleeping session's voice going.
+      await kickBotsFromSessionVoice(sessionId).catch((e) => console.error('[bots] voice kick on sleep', e));
       return;
     }
     await this.destroy(sessionId, reason);

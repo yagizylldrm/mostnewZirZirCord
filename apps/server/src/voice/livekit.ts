@@ -25,12 +25,31 @@ export function publishSources(micAllowed: boolean) {
   ];
 }
 
+/** What a bot may do in a voice room: listen = subscribe, speak = publish a microphone track only. */
+export interface BotVoiceRights {
+  listen: boolean;
+  speak: boolean;
+}
+
+/** LiveKit permission for a bot (no camera, screen or data; nothing it wasn't granted). */
+export function botPermission(rights: BotVoiceRights, micAllowed: boolean) {
+  const speak = rights.speak && micAllowed;
+  return {
+    canSubscribe: rights.listen,
+    canPublish: speak,
+    canPublishData: false,
+    canPublishSources: speak ? [TrackSource.MICROPHONE] : [],
+  };
+}
+
 export async function createVoiceToken(opts: {
   room: string;
   userId: string;
   name: string;
   metadata: Record<string, unknown>;
   micAllowed: boolean;
+  /** Set for bots: their scopes decide the grant, and the token lives 2 minutes. */
+  bot?: BotVoiceRights;
 }) {
   const at = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, {
     identity: opts.userId,
@@ -38,18 +57,22 @@ export async function createVoiceToken(opts: {
     metadata: JSON.stringify(opts.metadata),
     // Short-lived: the token is only needed to connect (LiveKit refreshes it for
     // connected participants). A kicked/banned/muted user can't reuse an old one.
-    ttl: '10m',
+    ttl: opts.bot ? '2m' : '10m',
   });
   at.addGrant({
     room: opts.room,
     roomJoin: true,
-    canPublish: true,
-    canSubscribe: true,
-    canPublishData: false,
     canUpdateOwnMetadata: false,
-    canPublishSources: publishSources(opts.micAllowed),
+    ...(opts.bot
+      ? botPermission(opts.bot, opts.micAllowed)
+      : { canPublish: true, canSubscribe: true, canPublishData: false, canPublishSources: publishSources(opts.micAllowed) }),
   });
   return at.toJwt();
+}
+
+/** Applies a bot's current rights to a room it may be in (best effort: it may not be there). */
+export async function setBotPermission(room: string, botId: string, rights: BotVoiceRights, micAllowed: boolean) {
+  await roomService.updateParticipant(room, botId, { permission: botPermission(rights, micAllowed) }).catch(() => {});
 }
 
 /** Best-effort helpers: LiveKit being briefly unavailable must not break moderation. */
