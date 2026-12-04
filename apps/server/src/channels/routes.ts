@@ -4,10 +4,10 @@ import { banSchema, can, canLiftBan, channelNotifySchema, canCreateChannel, canM
 import type { Actor, VoiceTokenResponse } from '@zirzircord/shared';
 import { env } from '../env';
 import { prisma } from '../lib/db';
-import { badRequest, forbidden, notFound } from '../lib/errors';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { toChannelDTO, toPublicUser } from '../lib/serializers';
 import { deleteKeys } from '../lib/storage';
-import { requireChannelAccess, requireMember } from '../sessions/access';
+import { findMemberActor, requireChannelAccess, requireMember } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
@@ -212,9 +212,11 @@ export async function channelRoutes(app: FastifyInstance) {
     const { channel, actor } = await loadForModeration(id, req.auth.userId, 'channel.ban');
     const ban = await prisma.channelBan.findUnique({ where: { channelId_userId: { channelId: id, userId } } });
     if (!ban) return { ok: true };
-    const issuer = await requireMember(channel.sessionId, ban.bannedById).catch(() => null);
-    if (!canLiftBan(actor.actor, req.auth.userId, ban.bannedById, issuer?.actor ?? null)) throw forbidden('Only someone above the moderator who banned them can lift this ban', 'ban_issuer_outranks');
-    await prisma.channelBan.deleteMany({ where: { channelId: id, userId } });
+    const issuer = await findMemberActor(channel.sessionId, ban.bannedById);
+    if (!canLiftBan(actor.actor, req.auth.userId, ban.bannedById, issuer)) throw forbidden('Only someone above the moderator who banned them can lift this ban', 'ban_issuer_outranks');
+    // Delete only the ban that was checked: if someone re-banned them meanwhile (a new issuer), stop.
+    const lifted = await prisma.channelBan.deleteMany({ where: { channelId: id, userId, bannedById: ban.bannedById } });
+    if (lifted.count === 0) throw conflict('The ban changed while you were lifting it; try again', 'ban_changed');
     // Give the channel back to the user's sockets that are inside the session.
     const sockets = await app.io.in(rooms.user(userId)).fetchSockets();
     for (const s of sockets) if (s.rooms.has(rooms.session(channel.sessionId))) s.join(rooms.channel(id));

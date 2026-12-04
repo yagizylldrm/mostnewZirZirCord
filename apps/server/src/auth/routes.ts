@@ -1,4 +1,4 @@
-import argon2 from 'argon2';
+import { hashPassword, verifyPassword } from '../lib/argon';
 import type { FastifyInstance } from 'fastify';
 import { guestAuthSchema, loginSchema, refreshSchema, registerSchema, upgradeSchema } from '@zirzircord/shared';
 import type { AuthResponse } from '@zirzircord/shared';
@@ -11,7 +11,7 @@ import { createUserWithPublicId } from '../lib/users';
 import { findRefreshTokenOwner, hashDevice, isKnownDevice, issueTokens, revokeRefreshToken, rotateRefreshToken } from './tokens';
 
 /** Verified against for unknown emails, so a login takes the same time either way. */
-const DUMMY_HASH = argon2.hash('zirzircord-timing-equaliser');
+const DUMMY_HASH = hashPassword('zirzircord-timing-equaliser');
 /**
  * Failed-login lockout. Counted per (email, IP), so a stranger can't lock someone out of
  * their own account just by knowing the email. A per-email ceiling stops slow guessing
@@ -41,7 +41,7 @@ export async function authRoutes(app: FastifyInstance) {
       displayName: body.displayName,
       isGuest: false,
       email,
-      passwordHash: await argon2.hash(body.password),
+      passwordHash: await hashPassword(body.password),
     });
     const tokens = await issueTokens(user.id, hashDevice(body.deviceId));
     return { ...tokens, user: toSelfUser(user) };
@@ -53,18 +53,23 @@ export async function authRoutes(app: FastifyInstance) {
     const ipKey = `loginfail:${email}:${req.ip}`;
     const emailKey = `loginfail:${email}`;
     const deviceHash = hashDevice(body.deviceId);
-    const [ipFails, emailFails] = (await redis.mget(ipKey, emailKey)).map(Number);
+    // Count the attempt *before* checking the password (atomic INCR), so parallel requests
+    // can't all read "under the limit" and get more guesses than allowed.
+    const counts = await redis.multi().incr(ipKey).expire(ipKey, LOGIN_LOCK_SECONDS).incr(emailKey).expire(emailKey, LOGIN_LOCK_SECONDS).exec();
+    const ipAttempts = Number(counts?.[0]?.[1]);
+    const emailAttempts = Number(counts?.[2]?.[1]);
+    // Fail closed: if Redis didn't answer properly, don't fall through to the password check.
+    if (!Number.isFinite(ipAttempts) || !Number.isFinite(emailAttempts)) throw new Error('login attempt counter unavailable');
     const user = await prisma.user.findUnique({ where: { email } });
-    const emailLocked = emailFails >= LOGIN_MAX_FAILURES_PER_EMAIL && !(user && (await isKnownDevice(user.id, deviceHash)));
-    if (ipFails >= LOGIN_MAX_FAILURES_PER_IP || emailLocked) {
+    const emailLocked = emailAttempts > LOGIN_MAX_FAILURES_PER_EMAIL && !(user && (await isKnownDevice(user.id, deviceHash)));
+    if (ipAttempts > LOGIN_MAX_FAILURES_PER_IP || emailLocked) {
       throw new HttpError(429, 'too_many_attempts', 'Too many failed attempts. Try again in 15 minutes.');
     }
-    const ok = await argon2.verify(user?.passwordHash ?? (await DUMMY_HASH), body.password);
-    if (!user?.passwordHash || !ok) {
-      await redis.multi().incr(ipKey).expire(ipKey, LOGIN_LOCK_SECONDS).incr(emailKey).expire(emailKey, LOGIN_LOCK_SECONDS).exec();
-      throw unauthorized('Wrong email or password');
-    }
-    // Only this IP's counter is cleared: the per-email one keeps counting a distributed attack.
+    const ok = await verifyPassword(user?.passwordHash ?? (await DUMMY_HASH), body.password);
+    if (!user?.passwordHash || !ok) throw unauthorized('Wrong email or password');
+    // Success clears this IP's counter only. The per-email one keeps counting (a distributed
+    // attack's failures must not be reset by the owner signing in); it expires on its own, and a
+    // known device isn't held back by it anyway.
     await redis.del(ipKey);
     const tokens = await issueTokens(user.id, deviceHash);
     return { ...tokens, user: toSelfUser(user) };
@@ -79,7 +84,7 @@ export async function authRoutes(app: FastifyInstance) {
     if (await prisma.user.findUnique({ where: { email } })) throw conflict('That email is already registered', 'email_taken');
     const updated = await prisma.user.update({
       where: { id: user.id },
-      data: { isGuest: false, email, passwordHash: await argon2.hash(body.password) },
+      data: { isGuest: false, email, passwordHash: await hashPassword(body.password) },
     });
     return { user: toSelfUser(updated) };
   });

@@ -5,6 +5,9 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../src/lib/db';
 import { headObject, putObject } from '../src/lib/storage';
 import { cleanupOfflineGuests } from '../src/users/deletion';
+import { KNOWN_DEVICE_MAX, KNOWN_DEVICE_MAX_AGE_MS, isKnownDevice, rememberDevice } from '../src/auth/tokens';
+import { argonLoad, hashPassword } from '../src/lib/argon';
+import { redis } from '../src/lib/redis';
 import { Client, sleep, startServer, validName } from './helpers';
 
 let app: FastifyInstance;
@@ -249,6 +252,48 @@ describe('security fixes', () => {
     expect(blocked.status).toBe(429);
     const sameDeviceNewIp = mk();
     expect((await sameDeviceNewIp.req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: acc.deviceId })).status).toBe(200);
+  });
+
+  it('parallel wrong passwords from one IP cannot get more than 10 guesses', async () => {
+    const acc = await registered('Burst');
+    const attacker = mk();
+    const codes = await Promise.all(
+      Array.from({ length: 15 }, (_, i) => attacker.req('POST', '/auth/login', { email: acc.email, password: `burst-${i}`, deviceId: 'dev-burst-01' }).then((r) => r.status)),
+    );
+    expect(codes.filter((c) => c === 401).length).toBe(10);
+    expect(codes.filter((c) => c === 429).length).toBe(5);
+  });
+
+  it('runs at most two argon2 operations at a time', async () => {
+    let peak = 0;
+    const sampler = setInterval(() => (peak = Math.max(peak, argonLoad().active)), 1);
+    await Promise.all(Array.from({ length: 6 }, (_, i) => hashPassword(`pw-${i}`)));
+    clearInterval(sampler);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(2);
+    expect(argonLoad()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('known devices expire one by one after 90 days, and one device signing in does not extend the others', async () => {
+    const userId = randomUUID();
+    const now = Date.now();
+    await rememberDevice(userId, 'old-device', now - KNOWN_DEVICE_MAX_AGE_MS - 1000);
+    await rememberDevice(userId, 'fresh-device', now);
+    expect(await isKnownDevice(userId, 'old-device', now)).toBe(false);
+    expect(await isKnownDevice(userId, 'fresh-device', now)).toBe(true);
+    expect(await isKnownDevice(userId, 'fresh-device', now + KNOWN_DEVICE_MAX_AGE_MS + 1)).toBe(false);
+    expect(await redis.zscore(`kdev:${userId}`, 'old-device')).toBeNull(); // pruned on the next sign-in
+    await redis.del(`kdev:${userId}`);
+  });
+
+  it('keeps at most 50 known devices, dropping the oldest, even under concurrent sign-ins', async () => {
+    const userId = randomUUID();
+    const now = Date.now();
+    await Promise.all(Array.from({ length: 70 }, (_, i) => rememberDevice(userId, `dev-${i}`, now - (70 - i) * 1000)));
+    expect(await redis.zcard(`kdev:${userId}`)).toBe(KNOWN_DEVICE_MAX);
+    expect(await isKnownDevice(userId, 'dev-69', now)).toBe(true); // newest kept
+    expect(await isKnownDevice(userId, 'dev-0', now)).toBe(false); // oldest dropped
+    await redis.del(`kdev:${userId}`);
   });
 
   it('throttles session:enter floods on a socket', async () => {

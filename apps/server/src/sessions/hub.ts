@@ -255,13 +255,19 @@ export class SessionHub {
   /**
    * Removes a user's presence from a session (explicit leave, grace expiry, kick, ban).
    * Recomputes the host and closes/sleeps the session if it is now empty.
+   *
+   * Only someone who was actually present can empty a session: whether they were is
+   * decided by the removal itself, inside the session lock, so a leave for a user who
+   * isn't there (a stranger's session:exit, a kick of an absent member, a second
+   * concurrent leave) changes nothing and never closes or sleeps the session.
    */
   async leave(sessionId: string, userId: string) {
     this.cancelTimer(`${sessionId}:${userId}`);
     await withLock(`sess:${sessionId}`, async () => {
       await redis.del(K.conns(sessionId, userId));
-      await redis.zrem(K.presence(sessionId), userId);
+      const wasPresent = (await redis.zrem(K.presence(sessionId), userId)) === 1;
       await this.detachUserSockets(sessionId, userId);
+      if (!wasPresent) return;
       const p = await this.broadcastPresence(sessionId);
       if (p.present.length === 0) await this.closeOrSleep(sessionId, 'empty');
     });

@@ -113,10 +113,10 @@ export function createRealtime(httpServer: HttpServer) {
     socket.on('session:exit', async (sessionId, ack) => {
       if (!allow()) return ack?.({ ok: false, error: 'rate_limited', message: 'Slow down' });
       try {
-        // Only real session ids reach the hub (anything else would end up in database filters),
-        // and only for sessions the user is actually in: leaving can close an empty session.
+        // Only real session ids reach the hub (anything else would end up in database filters).
+        // hub.leave itself ignores users who aren't present, atomically, so this can't close a session.
         if (typeof sessionId !== 'string' || !UUID_RE.test(sessionId)) throw new HttpError(400, 'bad_request', 'sessionId required');
-        if (await hub.isPresent(sessionId, userId)) await hub.leave(sessionId, userId);
+        await hub.leave(sessionId, userId);
         ack?.({ ok: true, data: null });
       } catch (err) {
         ack?.(toAckError(err));

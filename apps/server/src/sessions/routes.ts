@@ -20,14 +20,14 @@ import {
 import type { BanDTO, SetSessionListItem } from '@zirzircord/shared';
 import { prisma } from '../lib/db';
 import { randomUUID } from 'node:crypto';
-import { badRequest, forbidden, notFound } from '../lib/errors';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { setTimeoutUntil } from '../lib/spam';
 import { toMemberDTO, toPublicUser, toSessionDTO, memberInclude } from '../lib/serializers';
 import { deleteKeys, presignGet, putObject } from '../lib/storage';
 import { consumeMediaUpload } from '../users/routes';
 import { kickFromSessionVoice, roomName, setMicAllowed } from '../voice/livekit';
 import type { FastifyInstance as App } from 'fastify';
-import { isSessionBanned, requireMember } from './access';
+import { findMemberActor, isSessionBanned, requireMember } from './access';
 import { rooms } from './hub';
 
 const sid = z.object({ id: z.string().uuid() });
@@ -151,8 +151,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const { id } = sid.parse(req.params);
     const m = await requireMember(id, req.auth.userId);
     if (m.role === 'OWNER') throw badRequest('Owners must transfer ownership or delete the session');
-    // Leaving only matters if they're present; otherwise it could close an empty session for nothing.
-    if (await hub().isPresent(id, req.auth.userId)) await hub().leave(id, req.auth.userId).catch(() => {});
+    await hub().leave(id, req.auth.userId).catch(() => {}); // a no-op unless they're present
     await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: id, userId: req.auth.userId } } });
     app.io.to(rooms.session(id)).emit('member:removed', { sessionId: id, userId: req.auth.userId });
     return { ok: true };
@@ -408,9 +407,11 @@ export async function sessionRoutes(app: FastifyInstance) {
     const actor = await requirePermission(id, req.auth.userId, 'session.ban');
     const ban = await prisma.sessionBan.findUnique({ where: { sessionId_userId: { sessionId: id, userId } } });
     if (!ban) return { ok: true };
-    const issuer = await requireMember(id, ban.bannedById).catch(() => null);
-    if (!canLiftBan(actor.actor, req.auth.userId, ban.bannedById, issuer?.actor ?? null)) throw forbidden('Only someone above the moderator who banned them can lift this ban', 'ban_issuer_outranks');
-    await prisma.sessionBan.deleteMany({ where: { sessionId: id, userId } });
+    const issuer = await findMemberActor(id, ban.bannedById);
+    if (!canLiftBan(actor.actor, req.auth.userId, ban.bannedById, issuer)) throw forbidden('Only someone above the moderator who banned them can lift this ban', 'ban_issuer_outranks');
+    // Delete only the ban that was checked: if someone re-banned them meanwhile (a new issuer), stop.
+    const lifted = await prisma.sessionBan.deleteMany({ where: { sessionId: id, userId, bannedById: ban.bannedById } });
+    if (lifted.count === 0) throw conflict('The ban changed while you were lifting it; try again', 'ban_changed');
     return { ok: true };
   });
 }

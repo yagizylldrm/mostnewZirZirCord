@@ -33,6 +33,20 @@ export async function requireMember(sessionId: string, userId: string) {
   return Object.assign(m, { actor: toActor(m.role, m.memberRoles.map((r) => r.roleId), roles) });
 }
 
+/**
+ * Someone's permission actor in a session, or null when they are not a member (left,
+ * kicked, deleted). Only a missing membership gives null: database or other errors
+ * propagate, so rank checks that treat null as "nobody to outrank" fail closed.
+ */
+export async function findMemberActor(sessionId: string, userId: string): Promise<Actor | null> {
+  const m = await prisma.sessionMember.findUnique({
+    where: { sessionId_userId: { sessionId, userId } },
+    select: { role: true, memberRoles: { select: { roleId: true } } },
+  });
+  if (!m) return null;
+  return toActor(m.role, m.memberRoles.map((r) => r.roleId), await getSessionRoles(sessionId));
+}
+
 export async function getRole(sessionId: string, userId: string): Promise<Role | null> {
   const m = await prisma.sessionMember.findUnique({
     where: { sessionId_userId: { sessionId, userId } },

@@ -10,7 +10,7 @@ import { notifyNewMessage } from '../notify';
 import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spam';
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
-import { requireChannelAccess, requireMember } from '../sessions/access';
+import { findMemberActor, requireChannelAccess } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 
 const cid = z.object({ id: z.string().uuid() });
@@ -209,8 +209,8 @@ export async function messageRoutes(app: FastifyInstance) {
     if (!msg) throw notFound('Message');
     const { actor, session } = await requireChannelAccess(msg.channelId, req.auth.userId);
     // Someone else's message: also check rank against its author (if they're still a member).
-    const author = msg.authorId && msg.authorId !== req.auth.userId ? await requireMember(session.id, msg.authorId).catch(() => null) : null;
-    if (!canDeleteMessage(actor, req.auth.userId, msg.authorId, author?.actor ?? null)) throw forbidden();
+    const author = msg.authorId && msg.authorId !== req.auth.userId ? await findMemberActor(session.id, msg.authorId) : null;
+    if (!canDeleteMessage(actor, req.auth.userId, msg.authorId, author)) throw forbidden();
     await prisma.message.delete({ where: { id } });
     await deleteKeys(msg.attachments.flatMap((a) => [a.storageKey, a.thumbnailKey].filter(Boolean) as string[])).catch(() => {});
     app.io.to(rooms.channel(msg.channelId)).emit('message:deleted', { channelId: msg.channelId, messageId: id });

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../src/lib/db';
 import { headObject } from '../src/lib/storage';
@@ -282,6 +282,82 @@ describe('moderation hierarchy', () => {
     await expect(stranger.enter('not-a-uuid')).rejects.toThrow();
     await owner.enter(s.id);
     await owner.exit(s.id);
+  });
+});
+
+describe('leave and moderation races', () => {
+  it('leaves of someone who is not present never close the session, even concurrently; a present user leaving twice closes it once', async () => {
+    const owner = await (await mk().guest('Racer')).connect();
+    const stranger = await mk().guest('Bystander');
+    const s = await createSession(owner); // nobody present yet
+    await Promise.all([app.hub.leave(s.id, stranger.userId), app.hub.leave(s.id, stranger.userId), app.hub.leave(s.id, owner.userId)]);
+    expect(await prisma.session.findUnique({ where: { id: s.id } })).not.toBeNull();
+
+    await owner.enter(s.id);
+    await Promise.all([app.hub.leave(s.id, owner.userId), app.hub.leave(s.id, owner.userId), app.hub.leave(s.id, stranger.userId)]);
+    // A temporary session closes when its last present user leaves (exactly once, no error).
+    expect(await prisma.session.findUnique({ where: { id: s.id } })).toBeNull();
+  });
+
+  it('rank checks fail closed: a database error while looking up the author or issuer blocks the action', async () => {
+    const owner = await (await mk().register('Boss2')).connect();
+    const mod = await (await mk().register('Moddy')).connect();
+    const target = await mk().register('Target');
+    const s = await createSession(owner);
+    const snap = await owner.enter(s.id);
+    await mod.req('POST', '/sessions/join', { code: s.code });
+    await mod.enter(s.id);
+    await target.req('POST', '/sessions/join', { code: s.code });
+    expect((await owner.req('POST', `/sessions/${s.id}/mods`, { publicId: mod.publicId })).status).toBe(200);
+    const text = snap.channels.find((c) => c.type === 'TEXT')!;
+    const msgId = (await owner.req('POST', `/channels/${text.id}/messages`, { content: 'boss says' })).body.message.id as string;
+    expect((await owner.req('POST', `/sessions/${s.id}/bans`, { userId: target.userId })).status).toBe(200);
+
+    // Make only the rank lookup (findMemberActor selects memberRoles) for the owner fail.
+    const real = prisma.sessionMember.findUnique.bind(prisma.sessionMember);
+    const spy = vi.spyOn(prisma.sessionMember, 'findUnique').mockImplementation(((args: any) =>
+      args?.select?.memberRoles && args?.where?.sessionId_userId?.userId === owner.userId ? Promise.reject(new Error('db down')) : real(args)) as any);
+    try {
+      expect((await mod.req('DELETE', `/messages/${msgId}`)).status).toBe(500);
+      expect((await mod.req('DELETE', `/sessions/${s.id}/bans/${target.userId}`)).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await prisma.message.findUnique({ where: { id: msgId } })).not.toBeNull();
+    expect(await prisma.sessionBan.findUnique({ where: { sessionId_userId: { sessionId: s.id, userId: target.userId } } })).not.toBeNull();
+    for (const c of [owner, mod]) await c.exit(s.id);
+  });
+
+  it('lifting a ban stops if someone else re-banned meanwhile', async () => {
+    const owner = await (await mk().register('Boss3')).connect();
+    const mod = await (await mk().register('Moddo')).connect();
+    const target = await mk().register('Tgt2');
+    const s = await createSession(owner);
+    await owner.enter(s.id);
+    await mod.req('POST', '/sessions/join', { code: s.code });
+    await mod.enter(s.id);
+    await target.req('POST', '/sessions/join', { code: s.code });
+    expect((await owner.req('POST', `/sessions/${s.id}/mods`, { publicId: mod.publicId })).status).toBe(200);
+    expect((await mod.req('POST', `/sessions/${s.id}/bans`, { userId: target.userId })).status).toBe(200);
+
+    // While the mod's lift checks rank, the owner re-bans: the issuer changes to the owner.
+    const real = prisma.sessionMember.findUnique.bind(prisma.sessionMember);
+    const spy = vi.spyOn(prisma.sessionMember, 'findUnique').mockImplementation((async (args: any) => {
+      if (args?.select?.memberRoles && args?.where?.sessionId_userId?.userId === mod.userId) {
+        await prisma.sessionBan.update({ where: { sessionId_userId: { sessionId: s.id, userId: target.userId } }, data: { bannedById: owner.userId } });
+      }
+      return real(args);
+    }) as any);
+    try {
+      // The mod lifts "their own" ban, but by delete time the owner's ban is in place.
+      const r = await mod.req('DELETE', `/sessions/${s.id}/bans/${target.userId}`);
+      expect(r.status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+    const ban = await prisma.sessionBan.findUnique({ where: { sessionId_userId: { sessionId: s.id, userId: target.userId } } });
+    expect(ban?.bannedById).toBe(owner.userId);
+    for (const c of [owner, mod]) await c.exit(s.id);
   });
 });
 
