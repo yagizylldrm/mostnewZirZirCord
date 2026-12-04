@@ -114,9 +114,11 @@ export async function removeBotFromSession(app: FastifyInstance, sessionId: stri
     const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
     return sb.count + m.count > 0;
   });
+  // Rooms are recomputed even when there was nothing to delete: a repeated removal repairs
+  // a refresh that failed before.
+  await refreshBotAccess(app.io, sessionId, botId);
   if (!had) return false;
   clearAccessCache();
-  await refreshBotAccess(app.io, sessionId, botId);
   app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:removed', { sessionId, userId: botId });
   return true;
 }
@@ -227,6 +229,7 @@ export async function botRoutes(app: FastifyInstance) {
     if (!bot) throw notFound('Bot');
     await prisma.botToken.deleteMany({ where: { botId: id } }); // stop the token before the slower cleanup
     forgetBot(id);
+    app.io.in(botRooms.bot(id)).disconnectSockets(true);
     await deleteUserAccount(app, id);
     await audit({ actorId: req.auth.userId, action: 'bot.deleted', targetId: id });
     return { ok: true };

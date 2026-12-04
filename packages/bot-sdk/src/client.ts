@@ -137,6 +137,13 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
         }
       };
       let retry = 0;
+      const scheduleReconnect = () => {
+        const base = this.options.reconnectDelayMs ?? 1000;
+        const delay = Math.min(this.options.reconnectDelayMaxMs ?? 30_000, base * 2 ** retry++) * (0.5 + Math.random());
+        setTimeout(() => {
+          if (!this.stopped && this.socket === socket && !socket.connected) socket.connect();
+        }, delay);
+      };
       socket.on('bot:error', (p) => fail(new ZirZirApiError(0, p.error, p.message)));
       socket.on('connect', () => (retry = 0));
       socket.on('disconnect', (reason) => {
@@ -144,13 +151,7 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
         this.emit('disconnect', { reason });
         // socket.io doesn't come back by itself after a server-side close: retry with backoff;
         // a revoked token then fails the handshake and stops the bot.
-        if (reason === 'io server disconnect') {
-          const base = this.options.reconnectDelayMs ?? 1000;
-          const delay = Math.min(this.options.reconnectDelayMaxMs ?? 30_000, base * 2 ** retry++) * (0.5 + Math.random());
-          setTimeout(() => {
-            if (!this.stopped && this.socket === socket) socket.connect();
-          }, delay);
-        }
+        if (reason === 'io server disconnect') scheduleReconnect();
       });
       socket.on('bot:ready', (r) => {
         this.user = r.user;
@@ -163,8 +164,9 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
         }
       });
       socket.on('connect_error', (err) => {
-        if (!FATAL.has(err.message)) return; // socket.io keeps retrying with backoff
-        fail(new ZirZirApiError(401, err.message, `The server refused the bot: ${err.message}`));
+        if (FATAL.has(err.message)) return fail(new ZirZirApiError(401, err.message, `The server refused the bot: ${err.message}`));
+        // Temporary refusals (rate_limited, …) stop socket.io's own retries: retry with backoff here.
+        if (!socket.active) scheduleReconnect();
       });
     });
   }
@@ -242,12 +244,16 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
     await this.rest.request('DELETE', `/messages/${encodeURIComponent(messageId)}`);
   }
 
-  async react(messageId: string, emoji: string) {
-    return (await this.rest.request<{ reactions: ReactionDTO[] }>('PUT', `/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`)).reactions;
+  /** Needs `messages.write`. Returns the message's reactions, or [] when the bot lacks `messages.read`. */
+  async react(messageId: string, emoji: string): Promise<ReactionDTO[]> {
+    const r = await this.rest.request<{ reactions?: ReactionDTO[] }>('PUT', `/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`);
+    return r.reactions ?? [];
   }
 
-  async unreact(messageId: string, emoji: string) {
-    return (await this.rest.request<{ reactions: ReactionDTO[] }>('DELETE', `/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`)).reactions;
+  /** Same as react(). */
+  async unreact(messageId: string, emoji: string): Promise<ReactionDTO[]> {
+    const r = await this.rest.request<{ reactions?: ReactionDTO[] }>('DELETE', `/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`);
+    return r.reactions ?? [];
   }
 
   /** Needs `members.read`. */

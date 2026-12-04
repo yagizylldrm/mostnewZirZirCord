@@ -62,6 +62,8 @@ export function createRealtime(httpServer: HttpServer) {
           botFailures.hit(ip);
           return next(new Error('unauthorized'));
         }
+        // Each connection costs a full access scan: at most BOT_CONNECTS_PER_MINUTE per bot.
+        if (!botConnectAllowed(ctx.userId)) return next(new Error('rate_limited'));
         socket.data.userId = ctx.userId;
         socket.data.deviceHash = ctx.deviceHash;
         socket.data.sessions = new Set();
@@ -196,6 +198,17 @@ export function createRealtime(httpServer: HttpServer) {
 }
 
 const MAX_SOCKETS_PER_BOT = 2;
+const BOT_CONNECTS_PER_MINUTE = 10;
+const botConnects = new Map<string, number[]>();
+function botConnectAllowed(botId: string) {
+  const now = Date.now();
+  const recent = (botConnects.get(botId) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= BOT_CONNECTS_PER_MINUTE) return false;
+  recent.push(now);
+  if (botConnects.size > 10_000) botConnects.clear();
+  botConnects.set(botId, recent);
+  return true;
+}
 const BOT_MAX_EVENTS_PER_SECOND = 20;
 
 /**

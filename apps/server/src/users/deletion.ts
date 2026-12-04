@@ -67,14 +67,15 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
  * owned sessions are handed over, and profile media / stickers are removed.
  */
 export async function deleteUserAccount(ctx: Ctx, userId: string) {
+  // A bot's live connections close first, before any step that can fail (no-op for people).
+  ctx.io.in(botRooms.bot(userId)).disconnectSockets(true);
   const user = await prisma.user.findUnique({ where: { id: userId }, include: { memberships: true } });
   if (!user) return;
   if (user.isBot) {
     // A bot's token stops working before anything else (and its cached lookup with it).
     await prisma.botToken.deleteMany({ where: { botId: userId } });
     forgetBot(userId);
-    // Live connections go now too, before any cleanup step that could fail.
-    ctx.io.in(botRooms.bot(userId)).disconnectSockets(true);
+    ctx.io.in(botRooms.bot(userId)).disconnectSockets(true); // and any that raced the lookup
   }
 
   // 0. A person's bots go with them (tokens, session places and memberships included).

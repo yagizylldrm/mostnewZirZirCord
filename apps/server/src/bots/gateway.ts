@@ -62,7 +62,26 @@ function roomsFor(a: BotSessionAccess): string[] {
  * channel create/delete/ban, bot deletion.
  */
 export function refreshBotAccess(io: IO, sessionId: string, botId: string) {
-  return serialised(botId, () => applyAccess(io, sessionId, botId));
+  return serialised(botId, async () => {
+    try {
+      await applyAccess(io, sessionId, botId);
+    } catch (err) {
+      // Fail closed: a bot whose rooms couldn't be recomputed is disconnected; reconnecting
+      // computes everything again from the database.
+      console.error('[bots] access refresh failed, disconnecting the bot', err);
+      io.in(botRooms.bot(botId)).disconnectSockets(true);
+    }
+  });
+}
+
+/**
+ * Sessions being torn down. Ids are never reused, so a join for one of these is always stale;
+ * kept bounded (oldest dropped).
+ */
+const closedSessions = new Set<string>();
+function markClosed(sessionId: string) {
+  closedSessions.add(sessionId);
+  if (closedSessions.size > 5000) closedSessions.delete(closedSessions.values().next().value!);
 }
 
 /**
@@ -84,7 +103,8 @@ export function serialised<T>(botId: string, fn: () => Promise<T>): Promise<T> {
 async function applyAccess(io: IO, sessionId: string, botId: string) {
   const sockets = await io.in(botRooms.bot(botId)).fetchSockets();
   if (!sockets.length) return;
-  const access = await botSessionAccess(botId, sessionId);
+  const access = closedSessions.has(sessionId) ? null : await botSessionAccess(botId, sessionId);
+  if (access && closedSessions.has(sessionId)) return; // closed while we were reading
   const prefixes = sessionPrefixes(sessionId);
   const next = access ? roomsFor(access) : [];
   for (const s of sockets) {
@@ -110,9 +130,11 @@ export async function botAccessAll(botId: string): Promise<BotSessionAccess[]> {
 }
 
 /** Joins a freshly connected bot socket to its rooms (in the bot's queue) and returns what it sees. */
-export function connectBotSocket(socket: { join: (r: string[]) => void }, botId: string) {
+export function connectBotSocket(socket: { join: (r: string[]) => void; connected: boolean }, botId: string) {
   return serialised(botId, async () => {
-    const access = await botAccessAll(botId);
+    if (!socket.connected) return []; // gone before its turn: no database work
+    const access = (await botAccessAll(botId)).filter((a) => !closedSessions.has(a.sessionId));
+    if (!socket.connected) return [];
     const all = access.flatMap(roomsFor);
     if (all.length) socket.join(all);
     return access;
@@ -121,10 +143,23 @@ export function connectBotSocket(socket: { join: (r: string[]) => void }, botId:
 
 /** A session closed or was deleted: tell its bots and take them out of its rooms. */
 export async function dropSessionForBots(io: IO, sessionId: string) {
+  // From now on no refresh or new connection joins this session's rooms (they check the mark).
+  markClosed(sessionId);
   io.to(botRooms.session(sessionId)).emit('bot:session_removed', { sessionId });
-  const sockets = await io.in(botRooms.session(sessionId)).fetchSockets();
   const prefixes = sessionPrefixes(sessionId);
-  for (const s of sockets) for (const r of [...s.rooms]) if (prefixes.some((p) => r === p || (p.endsWith(':') && r.startsWith(p)))) s.leave(r);
+  const leaveAll = (s: { rooms: Set<string>; leave: (r: string) => unknown }) => {
+    for (const r of [...s.rooms]) if (prefixes.some((p) => r === p || (p.endsWith(':') && r.startsWith(p)))) s.leave(r);
+  };
+  for (const s of await io.in(botRooms.session(sessionId)).fetchSockets()) leaveAll(s);
+  // Bots with a refresh already in flight: clean up again after it, in their queue.
+  const bots = await prisma.sessionBot.findMany({ where: { sessionId }, select: { botId: true } }).catch(() => []);
+  await Promise.all(
+    bots.map((b) =>
+      serialised(b.botId, async () => {
+        for (const s of await io.in(botRooms.bot(b.botId)).fetchSockets()) leaveAll(s);
+      }),
+    ),
+  );
 }
 
 /** Rooms for a channel event: its people and the bots that may read it. */

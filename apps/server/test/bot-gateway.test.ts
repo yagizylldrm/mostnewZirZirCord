@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { io as ioc, type Socket } from 'socket.io-client';
 import { env } from '../src/env';
+import { prisma } from '../src/lib/db';
+import { botRooms, dropSessionForBots, refreshBotAccess } from '../src/bots/gateway';
+import { deleteUserAccount } from '../src/users/deletion';
 import { Client, startServer, validName } from './helpers';
 
 let app: FastifyInstance;
@@ -247,6 +250,78 @@ describe('bot gateway', () => {
       socket.disconnect();
     }
     expect(last).toBe('rate_limited');
+  });
+
+  it('a failed access refresh disconnects the bot instead of keeping old rooms', async () => {
+    const { owner, s, bot } = await setup('GwFault', ['messages.read']);
+    const b = await connectBot(bot.token);
+    await b.waitFor('bot:ready');
+    const gone = new Promise((res) => b.socket.once('disconnect', res));
+    const spy = vi.spyOn(prisma.sessionBot, 'findUnique').mockRejectedValueOnce(new Error('db down'));
+    try {
+      await refreshBotAccess(app.io, s.id, bot.id);
+    } finally {
+      spy.mockRestore();
+    }
+    await gone;
+    await owner.exit(s.id);
+  });
+
+  it('deleting a bot disconnects it even if the cleanup fails', async () => {
+    const { owner, s, bot } = await setup('GwDelFault', ['messages.read']);
+    const b = await connectBot(bot.token);
+    await b.waitFor('bot:ready');
+    const gone = new Promise((res) => b.socket.once('disconnect', res));
+    const spy = vi.spyOn(prisma.user, 'findUnique').mockRejectedValueOnce(new Error('db down'));
+    try {
+      await expect(deleteUserAccount(app, bot.id)).rejects.toThrow('db down');
+    } finally {
+      spy.mockRestore();
+    }
+    await gone;
+    await owner.exit(s.id);
+  });
+
+  it('a refresh overlapping a session close cannot rejoin its rooms', async () => {
+    const { owner, s, bot } = await setup('GwOverlap', ['messages.read']);
+    const b = await connectBot(bot.token);
+    await b.waitFor('bot:ready');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = prisma.channel.findMany.bind(prisma.channel);
+    const spy = vi.spyOn(prisma.channel, 'findMany').mockImplementationOnce((async (args: any) => {
+      await gate;
+      return real(args);
+    }) as any);
+    try {
+      const refresh = refreshBotAccess(app.io, s.id, bot.id); // reads access, paused mid-way
+      await new Promise((r) => setTimeout(r, 50));
+      const drop = dropSessionForBots(app.io, s.id);
+      release();
+      await Promise.all([refresh, drop]);
+    } finally {
+      spy.mockRestore();
+    }
+    const [sock] = await app.io.in(botRooms.bot(bot.id)).fetchSockets();
+    expect([...sock.rooms].filter((r) => r.includes(s.id))).toEqual([]);
+    const order = b.events.filter(([e]) => e === 'bot:session' || e === 'bot:session_removed').map(([e]) => e);
+    expect(order.at(-1)).toBe('bot:session_removed');
+    await owner.exit(s.id);
+  });
+
+  it('connection attempts per bot are limited', async () => {
+    const { owner, s, bot } = await setup('GwChurn', []);
+    let last = '';
+    for (let i = 0; i < 12; i++) {
+      const socket = ioc(base, { auth: { token: bot.token, client: 'bot/test' }, transports: ['websocket'], forceNew: true, reconnection: false });
+      last = await new Promise<string>((res) => {
+        socket.once('connect', () => res('connected'));
+        socket.once('connect_error', (e) => res(e.message));
+      });
+      socket.disconnect();
+    }
+    expect(last).toBe('rate_limited');
+    await owner.exit(s.id);
   });
 
   it("bots can't send people's events, have at most two connections, and rotation disconnects them", async () => {

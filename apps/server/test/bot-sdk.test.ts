@@ -95,6 +95,14 @@ describe('bot SDK against the server', () => {
     const history = await bot.messages(text.id, { limit: 5 });
     expect(history.messages.some((m) => m.id === pong.id)).toBe(true);
     await expect(bot.members(s.id)).rejects.toMatchObject({ status: 403, code: 'bot_scope' });
+    expect(Array.isArray(await bot.react(ping.body.message.id, '👍'))).toBe(true);
+
+    // Write-only: reaction helpers still return an array (empty).
+    const w = await owner.req('POST', '/me/bots', { displayName: validName(`Wo${randomUUID().slice(0, 5)}`), scopes: ['messages.write'] });
+    const wbot = new ZirZirBot({ token: w.body.token, apiUrl: base });
+    await owner.req('PATCH', `/sessions/${s.id}`, { requireBotApproval: false });
+    await wbot.join(s.code);
+    expect(await wbot.react(ping.body.message.id, '👍')).toEqual([]);
 
     const removed = new Promise((res) => bot.once('sessionRemove', res));
     await owner.req('DELETE', `/sessions/${s.id}/bots/${made.body.bot.user.id}`);
