@@ -333,6 +333,23 @@ export interface WebhookSecrets {
   signingSecret?: string;
 }
 
+/** A bot invite as its owner sees it (the code itself is shown once). */
+export interface BotInviteDTO {
+  id: string;
+  codeLast4: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+/** What a session manager sees before installing a bot with an invite code. */
+export interface BotInviteInfo {
+  bot: PublicUser;
+  description: string;
+  /** What the bot asks for; the manager grants a subset. */
+  scopes: string[];
+  expiresAt: string;
+}
+
 /** What a bot can see in one session (sent on connect and whenever it changes). */
 export interface BotSessionAccess {
   sessionId: string;
@@ -356,4 +373,12 @@ export interface SessionBotDTO {
   requestedScopes: string[];
   grantedScopes: string[];
   createdAt: string;
+  /** Installed by a session manager with an invite (its owner needn't be a member). */
+  installed: boolean;
+  /** Commands turned off in this session. */
+  disabledCommands: string[];
+  /** The bot's commands (for the toggles). */
+  commands: BotCommandDTO[];
+  /** Its nickname in this session. */
+  nickname: string | null;
 }

@@ -5,6 +5,8 @@ import type {
   BotDTO,
   SessionBotDTO,
   SessionCommandDTO,
+  BotInviteDTO,
+  BotInviteInfo,
   WebhookDTO,
   WebhookSecrets,
   ChannelDTO,
@@ -481,6 +483,24 @@ export class ApiClient {
   /** Slash commands of the bots that work in this session. */
   sessionCommands(sessionId: string) {
     return this.request<{ commands: SessionCommandDTO[] }>('GET', `/sessions/${sessionId}/commands`).then((r) => r.commands);
+  }
+  createBotInvite(botId: string) {
+    return this.request<{ code: string; invite: BotInviteDTO }>('POST', `/me/bots/${botId}/invites`);
+  }
+  listBotInvites(botId: string) {
+    return this.request<{ invites: BotInviteDTO[] }>('GET', `/me/bots/${botId}/invites`).then((r) => r.invites);
+  }
+  revokeBotInvite(botId: string, inviteId: string) {
+    return this.request('DELETE', `/me/bots/${botId}/invites/${inviteId}`);
+  }
+  lookupBotInvite(code: string) {
+    return this.request<BotInviteInfo>('POST', '/bot-invites/lookup', { code });
+  }
+  installBot(sessionId: string, code: string, scopes: string[]) {
+    return this.request('POST', `/sessions/${sessionId}/bots/install`, { code, scopes });
+  }
+  updateSessionBot(sessionId: string, botId: string, input: { nickname?: string | null; disabledCommands?: string[] }) {
+    return this.request('PATCH', `/sessions/${sessionId}/bots/${botId}`, input);
   }
   listWebhooks(channelId: string) {
     return this.request<{ webhooks: WebhookDTO[] }>('GET', `/channels/${channelId}/webhooks`).then((r) => r.webhooks);

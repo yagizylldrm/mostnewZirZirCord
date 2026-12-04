@@ -12,12 +12,15 @@ export async function botScopesIn(auth: AuthContext, sessionId: string): Promise
   if (auth.kind !== 'bot' || !auth.bot) return new Set();
   const sb = await prisma.sessionBot.findUnique({
     where: { sessionId_botId: { sessionId, botId: auth.userId } },
-    select: { status: true, grantedScopes: true, session: { select: { allowBots: true } } },
+    select: { status: true, grantedScopes: true, installedById: true, session: { select: { allowBots: true } } },
   });
   if (!sb || sb.status !== 'APPROVED' || !sb.session.allowBots) return new Set();
   // Backstop for owner cleanup: nothing while the owner isn't a member of the session.
-  const owner = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId: auth.bot.ownerId } }, select: { userId: true } });
-  if (!owner) return new Set();
+  // (Not needed for bots a session manager installed with an invite.)
+  if (!sb.installedById) {
+    const owner = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId: auth.bot.ownerId } }, select: { userId: true } });
+    if (!owner) return new Set();
+  }
   const banned = await prisma.sessionBan.findFirst({ where: { sessionId, userId: { in: [auth.userId, auth.bot.ownerId] } }, select: { id: true } });
   if (banned) return new Set();
   const requested = new Set(auth.bot.scopes);

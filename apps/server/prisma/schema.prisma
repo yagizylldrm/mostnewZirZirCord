@@ -390,6 +390,7 @@ model Bot {
   token       BotToken?
   sessions    SessionBot[]
   commands    BotCommand[]
+  invites     BotInvite[]
 
   @@index([ownerId])
 }
@@ -431,6 +432,10 @@ model SessionBot {
   requestedScopes String[]
   grantedScopes   String[]         @default([])
   approvedById    String?          @db.Uuid
+  /// Set when a session manager installed the bot with an invite: its owner needn't be a member.
+  installedById   String?          @db.Uuid
+  /// Commands of this bot turned off in this session.
+  disabledCommands String[]        @default([])
   createdAt       DateTime         @default(now())
   session         Session          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   bot             Bot              @relation(fields: [botId], references: [userId], onDelete: Cascade)
@@ -474,4 +479,17 @@ model Webhook {
 
   @@index([channelId])
   @@index([sessionId])
+}
+
+/// An invite the owner shares so session managers can install the bot (code shown once).
+model BotInvite {
+  id        String    @id @default(uuid()) @db.Uuid
+  botId     String    @db.Uuid
+  codeHash  String    @unique
+  codeLast4 String
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  bot       Bot       @relation(fields: [botId], references: [userId], onDelete: Cascade)
+
+  @@index([botId])
 }

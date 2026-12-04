@@ -32,6 +32,14 @@ curl -X POST "$API/sessions/join" \
 
 - With **Require approval** on (the default), the bot waits as `PENDING` until someone with the *Manage bots* permission approves it and grants scopes.
 
+## Installing a bot with an invite
+Instead of joining with the session code (which needs its owner to be a member), a bot can be **installed** by someone who manages bots in the session:
+
+1. The owner makes an invite code in User settings → Bots → *Invite code* (`zzi_…`, valid 7 days, shown once; at most 10 open per bot).
+2. A session manager pastes it in Session settings → Bots, sees what the bot asks for, picks what it may do here (a subset) and installs it. "Allow bots" must be on.
+
+An installed bot stays when its owner isn't (or stops being) a member, but banning the owner or the bot removes it. Managers can also give a bot a nickname in the session, turn single commands off, and give it custom roles: e.g. a role with *Delete any message* plus the `moderation` scope lets it delete others' messages.
+
 ## REST
 All requests send `Authorization: Bot <token>` and `X-ZZ-Client: bot/<version>`. Only routes open to bots answer; others return 403 `bot_forbidden`.
 

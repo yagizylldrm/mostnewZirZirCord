@@ -283,3 +283,16 @@ export const updateWebhookSchema = z.object({ name: personName(LIMITS.displayNam
 export const webhookSigningSchema = z.object({ enabled: z.boolean() });
 /** What an outside service posts to a webhook URL. */
 export const executeWebhookSchema = z.object({ content: z.string().trim().min(1).max(LIMITS.message) });
+
+// ------------------------------------------------------------------ bot invites and session admin
+
+export const BOT_INVITE_DAYS = 7;
+export const MAX_BOT_INVITES = 10;
+export const BOT_INVITE_RE = /^zzi_[A-Za-z0-9_-]{32}$/;
+/** A session manager installs a bot with its owner's invite, granting a subset of its scopes. */
+export const installBotSchema = z.object({ code: z.string().trim().regex(BOT_INVITE_RE, 'Not a bot invite code'), scopes: botScopes });
+/** Session managers: the bot's nickname here, and which of its commands are off. */
+export const sessionBotSettingsSchema = z.object({
+  nickname: z.string().trim().max(LIMITS.nickname).nullable().optional(),
+  disabledCommands: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)).max(25).optional(),
+});

@@ -1,6 +1,6 @@
-import type { SessionBotDTO, SessionDTO } from '@zirzircord/shared';
+import type { BotInviteInfo, SessionBotDTO, SessionDTO } from '@zirzircord/shared';
 import { useEffect, useState } from 'react';
-import { Avatar, BotBadge, Button, ToggleRow } from '../components/ui';
+import { Avatar, BotBadge, Button, ToggleRow, inputCls } from '../components/ui';
 import { zz } from '../lib/zz';
 import { ScopePicker } from './BotSettings';
 
@@ -28,7 +28,8 @@ export function SessionBots({ session }: { session: SessionDTO }) {
           onChange={(v) => void update({ requireBotApproval: v })}
         />
       </div>
-      {bots && !bots.length && <p className="text-sm text-muted">No bots have asked to join yet.</p>}
+      {session.allowBots && <InstallBot sessionId={session.id} onDone={load} />}
+      {bots && !bots.length && <p className="text-sm text-muted">No bots here yet.</p>}
       {bots?.map((b) => <SessionBotRow key={b.bot.id} sessionId={session.id} entry={b} onChange={load} />)}
     </div>
   );
@@ -46,11 +47,12 @@ function SessionBotRow({ sessionId, entry, onChange }: { sessionId: string; entr
             <span className="truncate">{entry.bot.displayName}</span>
             <BotBadge />
           </div>
-          <div className="text-xs text-muted">{pending ? 'Waiting for approval' : 'Approved'}</div>
+          <div className="text-xs text-muted">{pending ? 'Waiting for approval' : entry.installed ? 'Installed with an invite' : 'Approved'}</div>
         </div>
       </div>
       <div className="text-xs font-bold text-muted">{pending ? 'GRANT (it asked for these)' : 'MAY DO HERE'}</div>
       <ScopePicker value={scopes} onChange={setScopes} allowed={entry.requestedScopes} />
+      {!pending && <BotAdmin sessionId={sessionId} entry={entry} onChange={onChange} />}
       <div className="flex gap-2">
         <Button
           type="button"
@@ -68,6 +70,87 @@ function SessionBotRow({ sessionId, entry, onChange }: { sessionId: string; entr
           {pending ? 'Decline' : 'Remove'}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Paste an owner's invite code, see what the bot asks for, grant a subset and install it. */
+function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => void }) {
+  const [code, setCode] = useState('');
+  const [info, setInfo] = useState<BotInviteInfo | null>(null);
+  const [scopes, setScopes] = useState<string[]>([]);
+  const look = async () => {
+    const r = await zz.attempt(() => zz.api.lookupBotInvite(code.trim()));
+    if (r) {
+      setInfo(r);
+      setScopes(r.scopes.filter((s) => s.startsWith('messages.')));
+    }
+  };
+  const install = async () => {
+    if ((await zz.attempt(() => zz.api.installBot(sessionId, code.trim(), scopes))) === undefined) return;
+    setCode('');
+    setInfo(null);
+    onDone();
+  };
+  return (
+    <div className="space-y-2 rounded-lg bg-side p-4">
+      <div className="text-sm font-semibold">Install a bot with an invite code</div>
+      <div className="flex gap-2">
+        <input className={inputCls} value={code} onChange={(e) => (setCode(e.target.value), setInfo(null))} placeholder="zzi_…" />
+        <Button type="button" variant="secondary" className="px-3 text-xs" disabled={!code.trim()} onClick={look}>
+          Check
+        </Button>
+      </div>
+      {info && (
+        <div className="space-y-2">
+          <div className="text-sm">
+            <b>{info.bot.displayName}</b> {info.description && <span className="text-muted">· {info.description}</span>}
+          </div>
+          <div className="text-xs font-bold text-muted">MAY DO HERE (it asks for these)</div>
+          <ScopePicker value={scopes} onChange={setScopes} allowed={info.scopes} />
+          <Button type="button" className="px-3 py-1.5 text-xs" onClick={install}>
+            Install
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Its nickname here and which of its commands are on. */
+function BotAdmin({ sessionId, entry, onChange }: { sessionId: string; entry: SessionBotDTO; onChange: () => void }) {
+  const [nickname, setNickname] = useState(entry.nickname ?? '');
+  const off = new Set(entry.disabledCommands);
+  const toggle = (name: string) => {
+    const next = off.has(name) ? [...off].filter((n) => n !== name) : [...off, name];
+    void zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { disabledCommands: next })).then((r) => r !== undefined && onChange());
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <input className={inputCls} value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="Nickname here (optional)" maxLength={32} />
+        <Button
+          type="button"
+          variant="secondary"
+          className="px-3 text-xs"
+          disabled={nickname === (entry.nickname ?? '')}
+          onClick={() => zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { nickname: nickname.trim() || null })).then((r) => r !== undefined && onChange())}
+        >
+          Save
+        </Button>
+      </div>
+      {entry.commands.length > 0 && (
+        <div>
+          <div className="mb-1 text-xs font-bold text-muted">COMMANDS</div>
+          <div className="flex flex-wrap gap-1.5">
+            {entry.commands.map((c) => (
+              <label key={c.name} className="flex items-center gap-1.5 rounded bg-field px-2 py-1 text-xs" title={c.description}>
+                <input type="checkbox" checked={!off.has(c.name)} onChange={() => toggle(c.name)} className="accent-brand" />/{c.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

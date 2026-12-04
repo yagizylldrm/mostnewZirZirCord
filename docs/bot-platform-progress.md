@@ -23,7 +23,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 3 Voice bots | merged | `feat/bots-voice` / #29 | `deadd9a` |
 | 4 Slash commands | merged | `feat/bots-commands` / #30 | `f489900` |
 | 5 Webhooks | in progress | `feat/bots-webhooks` | |
-| 6 Bot ecosystem | pending | | |
+| 6 Bot ecosystem | in progress | `feat/bots-ecosystem` | |
 
 ## Phase notes
 
@@ -191,6 +191,13 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - Secrets: URL secret sha256 only; signing secret AES-256-GCM (HKDF from `JWT_SECRET`); request logs mask `/hooks/<id>/[secret]`; audit rows for create/rotate/remove/delete.
 - Cleanup: deleting a webhook, its channel or its session deletes its account.
 - Tests: `webhooks.test.ts`; server 183/183.
+
+### 6 Bot ecosystem (in progress)
+- Migration `20261208120000_bot_ecosystem` (additive): `SessionBot.installedById`, `SessionBot.disabledCommands`, `BotInvite` (code hash, 7-day expiry).
+- Invites: owner creates/lists/revokes (`/me/bots/:id/invites`), code `zzi_…` shown once; managers look up (`POST /bot-invites/lookup`) and install (`POST /sessions/:id/bots/install`) with chosen scopes ⊆ requested. Installed bots don't need their owner as a member (REST and gateway rules updated); owner/bot bans still remove/refuse them; leaving only removes bots that came in through the owner.
+- Session admin: `PATCH /sessions/:id/bots/:botId` (nickname, disabled commands); disabled commands are hidden and refused. Custom roles on bots work with the `moderation` scope (test: role with message.deleteAny).
+- Web: invite code in bot settings; install form and per-bot nickname/command toggles in session settings.
+- Tests: `bot-ecosystem.test.ts`.
 
 ## Follow-ups (not blocking)
 - Caddy/proxy access logs on the server may record full webhook URLs (outside the app); mask or disable query/path logging there when enabling webhooks in production.
