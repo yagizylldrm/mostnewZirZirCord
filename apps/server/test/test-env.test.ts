@@ -38,4 +38,8 @@ describe('test database and Redis targets', () => {
     expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost:6379/15?db=0' })).toThrow(UnsafeTestTargetError); // dev is on 15
     expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost?port=6379&db=4', TEST_REDIS_URL: 'redis://localhost:6379/4' })).toThrow(UnsafeTestTargetError);
   });
+
+  it('asks ioredis itself where the dev Redis points (repeated query parameters)', () => {
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost:6379?db=0&db=15' })).toThrow(UnsafeTestTargetError);
+  });
 });
