@@ -15,8 +15,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 |---|---|---|---|
 | 0A Login, socket, moderation security | merged | `fix/security-0a` / #22 | `c14a04c` |
 | Test isolation (follow-up of 0A) | merged | `fix/test-isolation` / #23 | `e464b53` |
-| 0C CI, gitleaks, Actions pinning | in progress | `ci/security-0c` | |
-| 0B Refresh token families, revocation, account security | pending | | |
+| 0C CI, gitleaks, Actions pinning | merged | `ci/security-0c` / #24 | `11beee7` |
+| 0B Refresh token families, revocation, account security | in progress | `fix/security-0b` | |
 | 0D Deploy config safety, bot auth base | pending | | |
 | 1 Bot core | pending | | |
 | 2 Gateway, REST, SDK | pending | | |
@@ -49,7 +49,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **Tests:** server 86/86.
 - **Codex:** two rounds plus verification. Fixed P0×2 and P1×4, all about local dev data safety (Redis index parsing, collision checks, lock races). Final verdict MERGE-OK.
 
-### 0C (in progress)
+### 0C (#24, merged `11beee7`)
 - **Contents:**
   - `ci.yml`:
     - checks: typecheck, tests against the compose services, build, `npm audit` as a warning only;
@@ -60,6 +60,56 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
   - Third-party actions pinned to commit SHAs. `rust-toolchain` now takes an explicit `toolchain: stable`.
   - CI `permissions: contents: read` and `persist-credentials: false`.
 - **Note:** making CI a required status check is a repository setting. It is left to the user and was not changed.
+- **CI:** green (checks, mobile, secrets).
+- **Codex:** round 1 found no P0/P1 and one P2: gitleaks didn't scan merge-commit patches. Fixed with `--diff-merges=separate`, and checked with a fixture of a token added only in a merge. The verification round on `864b655` returned MERGE-OK.
+
+### 0B (in progress)
+- **Contents:**
+  - Refresh token families. A rotated token moves to a new `SpentRefreshToken` table, so it is never kept in `RefreshToken`.
+  - A spent token replayed from **another** device, or a live token presented from the wrong device, revokes the whole family.
+  - A spent token from the **same** device (an old tab or a parallel request) only gets a 401. Revoking the family there would sign users out of every tab on clients older than this change.
+  - Logout revokes the family.
+  - `User.tokensRevokedAt` plus a millisecond `iatms` claim: revoked access tokens are refused at once over REST and on socket connect. A revocation done on this server is checked on every request, even when the auth cache still holds an older entry.
+  - `POST /me/password` and `POST /auth/logout-others`: revoke every other device, disconnect its sockets, clear the known-device list (`kdev:`) except the current device, and return new tokens for this device.
+  - client-core: before refreshing, a tab picks up a newer token pair that another tab already saved, avoiding a needless 401. API methods for the two new endpoints.
+  - Web: the Account tab has "Change password" and "Sign out other devices". Mobile UI is a follow-up.
+- **Migration:** `20261204120000_refresh_token_families`.
+  - Adds `User.tokensRevokedAt`, `RefreshToken.familyId` (`DEFAULT gen_random_uuid()`, each existing row gets its own family) and the `SpentRefreshToken` table.
+  - Additive only.
+- **Rollback:** the old server still inserts refresh tokens (the column default fills `familyId`). Spent tokens are not in `RefreshToken`, so the old code can't accept them. Limits after a rollback:
+  - access tokens revoked before the rollback are accepted again until they expire (at most 15 minutes);
+  - family revocation and reuse detection stop until the update is redeployed.
+  - open sockets of a revoked device can stay connected past the 15 minutes, because the old server checks the token only when a socket connects.
+- **Codex round 1 (P1×5, P2×7, P3×1). Fixed:**
+  - Per-user auth lock (`withUserAuthLock`) shared by sign-in, rotation, family revocation, account-wide revocation and password change.
+  - Rotation consumes the token, records it as spent and stores the replacement in **one transaction**.
+  - Login re-checks the password hash under the lock after argon2 verification.
+  - Password change writes the new hash in the same transaction as the revocation, and gets 409 if the password changed meanwhile.
+  - Other devices' push registrations are deleted.
+  - Voice/video connections end (LiveKit identifies participants by user, so the caller's own call ends too; they can rejoin).
+  - Logout with an already-rotated token revokes its family.
+  - Losing tab waits 1.5 s and re-reads storage before signing out.
+  - Authenticated `/auth/*` endpoints refresh an expired access token.
+  - UI success check.
+- **Accepted:**
+  - The migration rewrites `RefreshToken` once. The table holds only a few thousand rows, so the lock is brief.
+  - The rollback exposure through open sockets (documented above).
+- **Codex round 2 (P1×5, P2×4). Fixed:**
+  - The per-user lock is now a **database row lock** (`SELECT … FOR UPDATE` on `User`, held until commit). It can't expire while work is still running, and all writes commit together. This covers sign-in, rotation, family revocation, account-wide revocation, password change and push registration.
+  - `revokeAllSessions` re-checks the caller's own access token under the lock. A device revoked while it waited in the queue can no longer sign the owner out and take over.
+  - The replacement token pair is created in the same transaction as the revocation and password change.
+  - A rotation that finds the token already spent under the lock applies the cross-device rule.
+  - Push registration re-checks the token under the lock.
+  - Post-commit housekeeping (known devices, pruning) is best effort, so it can't fail a successful request.
+  - Clients compare token pairs by issue time (the newest wins): the storage merge on persist, stored-pair adoption, and late refresh answers.
+  - Tests order the races deterministically by holding the same DB lock and counting waiters in `pg_stat_activity`. They also cover a commit failure (nothing changes), voice removal on both endpoints, and the push race. A mutation check confirmed that the takeover test fails without the fix.
+- **Codex verification round (P1×1 client, P2×4). Fixed:**
+  - A new pair from a password change or sign-out-others is stored for the account that made the request, even after an account switch.
+  - The in-memory revocation marker is set only after commit.
+  - A stale refresh 401 no longer clears a newer pair.
+  - Other tabs on the same device pick up the stored pair before they reconnect.
+- **Follow-up (P2):** serialising the cross-tab storage read-merge-write needs a shared lock (Web Locks on the web; none on React Native). The newest-pair-wins merge narrows the window but doesn't close it. Effect: at worst one tab is signed out. Not a security issue.
+- **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).

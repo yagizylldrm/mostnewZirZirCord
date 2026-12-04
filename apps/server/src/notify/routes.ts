@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { assertNotRevokedTx, withUserAuthLock } from '../auth/tokens';
 import { z } from 'zod';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -37,10 +38,15 @@ export async function pushRoutes(app: FastifyInstance) {
       if (!webSubscription.safeParse(parsed).success) throw badRequest('Invalid push subscription');
     }
     const where = { userId_deviceHash_platform: { userId: req.auth.userId, deviceHash: req.auth.deviceHash, platform } };
-    await prisma.pushDevice.upsert({
-      where,
-      create: { userId: req.auth.userId, deviceHash: req.auth.deviceHash, platform, token },
-      update: { token, lastUsedAt: new Date() },
+    // Under the user's auth lock, re-checking this access token: a registration racing a
+    // "sign out other devices" must not slip in after it and keep receiving notifications.
+    await withUserAuthLock(req.auth.userId, async (tx) => {
+      await assertNotRevokedTx(tx, req.auth.userId, req.auth.issuedAt);
+      await tx.pushDevice.upsert({
+        where,
+        create: { userId: req.auth.userId, deviceHash: req.auth.deviceHash, platform, token },
+        update: { token, lastUsedAt: new Date() },
+      });
     });
     return { ok: true };
   });

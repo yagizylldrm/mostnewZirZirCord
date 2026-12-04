@@ -1,8 +1,9 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { env } from '../env';
 import { prisma } from '../lib/db';
-import { unauthorized } from '../lib/errors';
+import { HttpError, unauthorized } from '../lib/errors';
+import type { Prisma } from '@prisma/client';
 import { redis } from '../lib/redis';
 
 const secret = new TextEncoder().encode(env.JWT_SECRET);
@@ -12,6 +13,8 @@ const REFRESH_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60 days
 export interface AuthContext {
   userId: string;
   deviceHash: string;
+  /** Access token issue time (ms since epoch). */
+  issuedAt: number;
 }
 
 /** Device ids are never stored raw; only an HMAC (used for ban-evasion checks). */
@@ -21,8 +24,10 @@ export function hashDevice(deviceId: string): string {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export async function signAccessToken(ctx: AuthContext): Promise<string> {
-  return new SignJWT({ did: ctx.deviceHash })
+export async function signAccessToken(ctx: Omit<AuthContext, 'issuedAt'>): Promise<string> {
+  // `iatms`: millisecond issue time, so a token minted just before a revocation is refused
+  // even within the same second (the standard `iat` only has whole seconds).
+  return new SignJWT({ did: ctx.deviceHash, iatms: Date.now() })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(ctx.userId)
     .setIssuedAt()
@@ -33,66 +38,166 @@ export async function signAccessToken(ctx: AuthContext): Promise<string> {
 export async function verifyAccessToken(token: string): Promise<AuthContext> {
   try {
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
-    if (!payload.sub || typeof payload.did !== 'string') throw new Error('bad token');
-    return { userId: payload.sub, deviceHash: payload.did };
+    if (!payload.sub || typeof payload.did !== 'string' || typeof payload.iat !== 'number') throw new Error('bad token');
+    const issuedAt = typeof payload.iatms === 'number' ? payload.iatms : payload.iat * 1000;
+    return { userId: payload.sub, deviceHash: payload.did, issuedAt };
   } catch {
     throw unauthorized('Session expired, please sign in again');
   }
 }
 
-/** Short cache so every request doesn't hit the DB; closed/deleted accounts stop working within seconds. */
-const activeCache = new Map<string, number>();
+/**
+ * Short cache so every request doesn't hit the DB: closed/deleted accounts stop working within
+ * seconds. Revocations made by this server apply at once and can't be undone by a stale cache
+ * entry: `revokedHere` is checked on every request, besides the cached database value.
+ */
+const activeCache = new Map<string, { until: number; revokedBefore: number }>();
+const revokedHere = new Map<string, number>();
 export function forgetActiveUser(userId: string) {
   activeCache.delete(userId);
 }
-export async function assertUserActive(userId: string) {
-  const until = activeCache.get(userId);
-  if (until && until > Date.now()) return;
-  const u = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true } });
-  if (!u || u.deletedAt) {
-    activeCache.delete(userId);
-    throw unauthorized('Session expired, please sign in again');
+function markRevoked(userId: string, at: number) {
+  if (revokedHere.size > 10_000) revokedHere.clear(); // the database value still holds after this
+  revokedHere.set(userId, Math.max(at, revokedHere.get(userId) ?? 0));
+  forgetActiveUser(userId);
+}
+/** Throws if the account is closed, or (with `issuedAt`) if that access token was revoked. */
+export async function assertUserActive(userId: string, issuedAt?: number) {
+  let entry = activeCache.get(userId);
+  if (!entry || entry.until <= Date.now()) {
+    const u = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true, tokensRevokedAt: true } });
+    if (!u || u.deletedAt) {
+      activeCache.delete(userId);
+      throw unauthorized('Session expired, please sign in again');
+    }
+    if (activeCache.size > 5000) activeCache.clear();
+    entry = { until: Date.now() + 10_000, revokedBefore: u.tokensRevokedAt?.getTime() ?? 0 };
+    activeCache.set(userId, entry);
   }
-  if (activeCache.size > 5000) activeCache.clear();
-  activeCache.set(userId, Date.now() + 10_000);
+  const revokedBefore = Math.max(entry.revokedBefore, revokedHere.get(userId) ?? 0);
+  if (issuedAt !== undefined && issuedAt < revokedBefore) throw unauthorized('Session expired, please sign in again');
 }
 
-export async function issueTokens(userId: string, deviceHash: string) {
-  const refreshToken = randomBytes(48).toString('base64url');
-  // Housekeeping: drop expired rows and keep at most 20 live tokens per user (oldest go first).
-  await prisma.refreshToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
-  const stale = await prisma.refreshToken.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    skip: 19,
-    select: { id: true },
-  });
-  if (stale.length) await prisma.refreshToken.deleteMany({ where: { id: { in: stale.map((r) => r.id) } } });
-  await prisma.refreshToken.create({
-    data: {
-      userId,
-      deviceHash,
-      tokenHash: sha256(refreshToken),
-      expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
+/** Spent refresh tokens are kept this long so a replay from another device can still be recognised. */
+const SPENT_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+
+type Tx = Prisma.TransactionClient;
+
+/**
+ * Per-user serialisation in the database: a row lock on the user (SELECT … FOR UPDATE) held until
+ * the transaction commits. Every change to a user's refresh tokens, revocation state or password
+ * runs in here, all its writes commit (or roll back) together, and the lock can't run out while
+ * the work is still going (unlike a lease). E.g. a rotation can't finish after "sign out other
+ * devices" and hand the revoked device a fresh token.
+ */
+export function withUserAuthLock<T>(userId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
+      return fn(tx);
     },
+    { maxWait: 10_000, timeout: 15_000 },
+  );
+}
+
+/** Stores a new refresh token (in `tx`) and signs the access token. */
+async function issueTokensTx(tx: Tx, userId: string, deviceHash: string, familyId: string = randomUUID()) {
+  const refreshToken = randomBytes(48).toString('base64url');
+  await tx.refreshToken.create({
+    data: { userId, deviceHash, familyId, tokenHash: sha256(refreshToken), expiresAt: new Date(Date.now() + REFRESH_TTL_MS) },
   });
-  await rememberDevice(userId, deviceHash);
   const accessToken = await signAccessToken({ userId, deviceHash });
   return { accessToken, refreshToken };
 }
 
-/** Rotates a refresh token (old one is consumed). */
+/**
+ * After a token pair was committed: remember the device and tidy up old rows. Best effort: the
+ * client already has working tokens, so a failure here must not turn the request into an error.
+ */
+async function afterIssue(userId: string, deviceHash: string) {
+  await rememberDevice(userId, deviceHash).catch((e) => console.error('[auth] rememberDevice failed', e));
+  await pruneTokens(userId).catch((e) => console.error('[auth] token pruning failed', e));
+}
+
+/** Drops expired rows and old spent ones, keeps at most 20 live tokens per user (oldest go first). */
+async function pruneTokens(userId: string) {
+  await prisma.refreshToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+  await prisma.spentRefreshToken.deleteMany({ where: { userId, usedAt: { lt: new Date(Date.now() - SPENT_KEEP_MS) } } });
+  const stale = await prisma.refreshToken.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, skip: 20, select: { id: true } });
+  if (stale.length) await prisma.refreshToken.deleteMany({ where: { id: { in: stale.map((r) => r.id) } } });
+}
+
+/** Issues a new token pair for a user who can't race a revocation (a brand-new guest or account). */
+export async function issueTokens(userId: string, deviceHash: string) {
+  const tokens = await withUserAuthLock(userId, (tx) => issueTokensTx(tx, userId, deviceHash));
+  await afterIssue(userId, deviceHash);
+  return tokens;
+}
+
+/**
+ * Sign-in of an existing account: the password was verified against `verifiedHash` outside the
+ * lock (argon2 is slow); tokens are issued only if that is still the account's hash.
+ */
+export async function issueTokensForLogin(userId: string, deviceHash: string, verifiedHash: string) {
+  const tokens = await withUserAuthLock(userId, async (tx) => {
+    const u = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true, deletedAt: true } });
+    if (!u || u.deletedAt || u.passwordHash !== verifiedHash) return null;
+    return issueTokensTx(tx, userId, deviceHash);
+  });
+  if (!tokens) throw unauthorized('Wrong email or password');
+  await afterIssue(userId, deviceHash);
+  return tokens;
+}
+
+/**
+ * Rotates a refresh token. The presented token is consumed (moved to SpentRefreshToken) and a new
+ * one is issued in the same family, all in one transaction under the user's lock.
+ *
+ * A spent token presented again from *another* device, or any token presented with the wrong
+ * device, means it leaked: the whole family is revoked, so whoever holds the newest token
+ * (thief or owner) is signed out. A spent token from the *same* device is just refused: that is
+ * what an older tab or a parallel request does (clients before this version can't pick up a
+ * newer token another tab stored), and revoking for it would sign the user out of every tab.
+ */
 export async function rotateRefreshToken(refreshToken: string, deviceHash: string) {
-  const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) } });
-  if (!row || row.expiresAt < new Date() || row.deviceHash !== deviceHash) {
-    if (row) await prisma.refreshToken.delete({ where: { id: row.id } }).catch(() => {});
-    throw unauthorized('Session expired, please sign in again');
-  }
-  // Atomic consume: a concurrent second use of the same token must fail.
-  const consumed = await prisma.refreshToken.deleteMany({ where: { id: row.id } });
-  if (consumed.count !== 1) throw unauthorized('Session expired, please sign in again');
-  await assertUserActive(row.userId);
-  return { userId: row.userId, ...(await issueTokens(row.userId, deviceHash)) };
+  const tokenHash = sha256(refreshToken);
+  const expired = () => unauthorized('Session expired, please sign in again');
+  const owner =
+    (await prisma.refreshToken.findUnique({ where: { tokenHash }, select: { userId: true } })) ??
+    (await prisma.spentRefreshToken.findUnique({ where: { tokenHash }, select: { userId: true } }));
+  if (!owner) throw expired();
+
+  // Revocations decided in here must commit, so the transaction returns an outcome instead of throwing.
+  const outcome = await withUserAuthLock(owner.userId, async (tx) => {
+    const row = await tx.refreshToken.findUnique({ where: { tokenHash } });
+    if (!row) {
+      // Spent (also by a parallel rotation that won the lock first): same rule as a replay.
+      const spent = await tx.spentRefreshToken.findUnique({ where: { tokenHash } });
+      if (spent && spent.deviceHash !== deviceHash) {
+        await tx.refreshToken.deleteMany({ where: { familyId: spent.familyId } });
+        return { kind: 'leaked' as const, userId: spent.userId };
+      }
+      return { kind: 'refused' as const };
+    }
+    if (row.deviceHash !== deviceHash) {
+      await tx.refreshToken.deleteMany({ where: { familyId: row.familyId } });
+      return { kind: 'leaked' as const, userId: row.userId };
+    }
+    const user = await tx.user.findUnique({ where: { id: row.userId }, select: { deletedAt: true } });
+    if (row.expiresAt < new Date() || !user || user.deletedAt) {
+      await tx.refreshToken.deleteMany({ where: { familyId: row.familyId } });
+      return { kind: 'refused' as const };
+    }
+    await tx.refreshToken.delete({ where: { id: row.id } });
+    await tx.spentRefreshToken.create({ data: { tokenHash, familyId: row.familyId, userId: row.userId, deviceHash: row.deviceHash } });
+    const tokens = await issueTokensTx(tx, row.userId, deviceHash, row.familyId);
+    return { kind: 'ok' as const, userId: row.userId, tokens };
+  });
+
+  if (outcome.kind === 'leaked') console.warn(`[auth] refresh token used from another device for user ${outcome.userId}: token family revoked`);
+  if (outcome.kind !== 'ok') throw expired();
+  await afterIssue(outcome.userId, deviceHash);
+  return { userId: outcome.userId, ...outcome.tokens };
 }
 
 /** The user a (valid, unexpired) refresh token belongs to, if any. */
@@ -104,11 +209,60 @@ export async function findRefreshTokenOwner(refreshToken: string) {
   return row && row.expiresAt > new Date() ? row.user : null;
 }
 
-/** Revokes a refresh token and returns the id of the user it belonged to (null if unknown). */
+/**
+ * Signs a device out: revokes the token's whole family (also when the token presented was
+ * already rotated by another tab). Returns the owner's id (null if unknown).
+ */
 export async function revokeRefreshToken(refreshToken: string): Promise<string | null> {
-  const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) }, select: { userId: true } });
-  await prisma.refreshToken.deleteMany({ where: { tokenHash: sha256(refreshToken) } });
-  return row?.userId ?? null;
+  const tokenHash = sha256(refreshToken);
+  const row =
+    (await prisma.refreshToken.findUnique({ where: { tokenHash }, select: { userId: true, familyId: true } })) ??
+    (await prisma.spentRefreshToken.findUnique({ where: { tokenHash }, select: { userId: true, familyId: true } }));
+  if (!row) return null;
+  await withUserAuthLock(row.userId, (tx) => tx.refreshToken.deleteMany({ where: { familyId: row.familyId } }));
+  return row.userId;
+}
+
+/**
+ * Signs out every device except the caller's, in one transaction under the user's lock: all
+ * refresh tokens go, access tokens issued until now stop working (immediately on this server),
+ * other devices' push registrations go, and the caller gets a new token pair. With `password`,
+ * the new hash is stored in the same transaction, only if the hash is still the one verified.
+ *
+ * The caller's own access token is re-checked under the lock: a request that was authenticated
+ * just before another device revoked this account (e.g. a password change) must not then revoke
+ * the owner's fresh session and walk away with new tokens.
+ */
+export async function revokeAllSessions(
+  userId: string,
+  keep: { deviceHash: string; issuedAt: number },
+  password?: { verifiedHash: string; newHash: string },
+) {
+  const { tokens, revokedAt } = await withUserAuthLock(userId, async (tx) => {
+    const u = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true, tokensRevokedAt: true, deletedAt: true } });
+    if (!u || u.deletedAt || (u.tokensRevokedAt && keep.issuedAt < u.tokensRevokedAt.getTime())) {
+      throw unauthorized('Session expired, please sign in again');
+    }
+    if (password && u.passwordHash !== password.verifiedHash) {
+      throw new HttpError(409, 'password_changed', 'Your password was just changed elsewhere; try again');
+    }
+    const now = new Date();
+    await tx.refreshToken.deleteMany({ where: { userId } });
+    await tx.pushDevice.deleteMany({ where: { userId, deviceHash: { not: keep.deviceHash } } });
+    await tx.user.update({ where: { id: userId }, data: { tokensRevokedAt: now, ...(password ? { passwordHash: password.newHash } : {}) } });
+    return { tokens: await issueTokensTx(tx, userId, keep.deviceHash), revokedAt: now.getTime() };
+  });
+  // Only once committed: a rolled-back revocation must not keep refusing the old access tokens.
+  markRevoked(userId, revokedAt);
+  await forgetKnownDevices(userId).catch((e) => console.error('[auth] forgetKnownDevices failed', e));
+  await afterIssue(userId, keep.deviceHash); // this device stays known
+  return tokens;
+}
+
+/** Throws unless `issuedAt` (the caller's access token) is still valid, read under the user's lock. */
+export async function assertNotRevokedTx(tx: Tx, userId: string, issuedAt: number) {
+  const u = await tx.user.findUnique({ where: { id: userId }, select: { tokensRevokedAt: true, deletedAt: true } });
+  if (!u || u.deletedAt || (u.tokensRevokedAt && issuedAt < u.tokensRevokedAt.getTime())) throw unauthorized('Session expired, please sign in again');
 }
 
 // ------------------------------------------------------------ known devices

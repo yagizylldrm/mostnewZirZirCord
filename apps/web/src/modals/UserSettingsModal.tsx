@@ -189,10 +189,25 @@ function Account() {
           <Button>Create account</Button>
         </form>
       ) : (
-        <div className="rounded-lg bg-side p-4 text-sm">
-          <div className="text-xs font-bold text-muted">EMAIL (PRIVATE)</div>
-          {me.email}
-        </div>
+        <>
+          <div className="rounded-lg bg-side p-4 text-sm">
+            <div className="text-xs font-bold text-muted">EMAIL (PRIVATE)</div>
+            {me.email}
+          </div>
+          <ChangePassword />
+          <div className="space-y-2 rounded-lg bg-side p-4">
+            <div className="font-semibold">Other devices</div>
+            <p className="text-sm text-muted">Signs this account out everywhere else (other browsers, the desktop and phone apps). You stay signed in here.</p>
+            <Button
+              variant="secondary"
+              onClick={async () =>
+                confirm('Sign out every other device?') && (await zz.attempt(() => zz.logoutOthers())) !== undefined && zz.notify('Signed out of other devices', 'success')
+              }
+            >
+              Sign out other devices
+            </Button>
+          </div>
+        </>
       )}
       <Button variant="secondary" onClick={() => openModal({ type: 'logout' })}>
         Log out
@@ -209,6 +224,35 @@ function Account() {
         </Button>
       </div>
     </div>
+  );
+}
+
+function ChangePassword() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const ok = await zz.attempt(() => zz.changePassword(current, next));
+    setBusy(false);
+    if (ok !== undefined) {
+      setCurrent('');
+      setNext('');
+      zz.notify('Password changed. Other devices were signed out.', 'success');
+    }
+  };
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-lg bg-side p-4">
+      <div className="font-semibold">Change password</div>
+      <Field label="Current password">
+        <input className={inputCls} type="password" required autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+      </Field>
+      <Field label="New password" hint="At least 8 characters. Every other device will be signed out.">
+        <input className={inputCls} type="password" required minLength={8} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+      </Field>
+      <Button disabled={busy}>{busy ? 'Saving…' : 'Change password'}</Button>
+    </form>
   );
 }
 
