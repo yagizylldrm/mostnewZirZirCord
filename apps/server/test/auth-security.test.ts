@@ -1,0 +1,187 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { prisma } from '../src/lib/db';
+import { redis } from '../src/lib/redis';
+import { Client, startServer, validName } from './helpers';
+
+let app: FastifyInstance;
+let base: string;
+const clients: Client[] = [];
+const mk = (deviceId?: string) => {
+  const c = new Client(base, deviceId);
+  clients.push(c);
+  return c;
+};
+
+beforeAll(async () => {
+  ({ app, base } = await startServer());
+});
+afterAll(async () => {
+  clients.forEach((c) => c.close());
+  await app.close();
+});
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+async function registered(name: string) {
+  const c = mk();
+  const email = `${randomUUID()}@test.local`;
+  const r = await c.req('POST', '/auth/register', { displayName: validName(name), email, password: 'password123', deviceId: c.deviceId });
+  expect(r.status).toBe(200);
+  Object.assign(c, { token: r.body.accessToken, refreshToken: r.body.refreshToken, userId: r.body.user.id });
+  return Object.assign(c, { email });
+}
+
+/** A second device of the same registered account. */
+async function loginAs(email: string, password = 'password123') {
+  const c = mk();
+  const r = await c.req('POST', '/auth/login', { email, password, deviceId: c.deviceId });
+  expect(r.status).toBe(200);
+  Object.assign(c, { token: r.body.accessToken, refreshToken: r.body.refreshToken, userId: r.body.user.id });
+  return c;
+}
+
+const refresh = (c: Client, refreshToken = c.refreshToken, deviceId = c.deviceId) => c.req('POST', '/auth/refresh', { refreshToken, deviceId });
+
+describe('refresh token families', () => {
+  it('a spent token replayed from another device revokes the whole family', async () => {
+    const c = await registered('Victim');
+    const stolen = c.refreshToken;
+    const first = await refresh(c);
+    expect(first.status).toBe(200);
+    const current = first.body.refreshToken as string;
+
+    const thief = mk();
+    expect((await refresh(thief, stolen, thief.deviceId)).status).toBe(401);
+    expect((await refresh(c, current)).status).toBe(401); // the owner's chain died with it
+  });
+
+  it('a spent token from the same device (an older tab, a parallel request) is refused without signing the device out', async () => {
+    const c = await registered('TwoTabs');
+    const old = c.refreshToken;
+    const first = await refresh(c);
+    expect(first.status).toBe(200);
+    expect((await refresh(c, old)).status).toBe(401); // the stale tab
+    await prisma.spentRefreshToken.updateMany({ where: { userId: c.userId }, data: { usedAt: new Date(Date.now() - 3600_000) } });
+    expect((await refresh(c, old)).status).toBe(401); // even much later
+    expect((await refresh(c, first.body.refreshToken)).status).toBe(200); // the current pair keeps working
+  });
+
+  it('parallel refreshes with one token: exactly one wins, the family survives', async () => {
+    const c = await registered('Parallel');
+    const results = await Promise.all([refresh(c), refresh(c), refresh(c)]);
+    const winners = results.filter((r) => r.status === 200);
+    expect(winners.length).toBe(1);
+    expect((await refresh(c, winners[0].body.refreshToken)).status).toBe(200);
+  });
+
+  it('only the leaked family is revoked; other devices stay signed in', async () => {
+    const a = await registered('Multi');
+    const b = await loginAs(a.email);
+    const stolen = a.refreshToken;
+    expect((await refresh(a)).status).toBe(200);
+    expect((await refresh(mk(), stolen, 'dev-thief-0001')).status).toBe(401);
+    expect((await refresh(b)).status).toBe(200);
+  });
+
+  it('a live refresh token presented with another device id revokes its family', async () => {
+    const c = await registered('DeviceBound');
+    expect((await refresh(mk(), c.refreshToken, 'dev-other-0001')).status).toBe(401);
+    expect((await refresh(c)).status).toBe(401);
+  });
+
+  it('logout revokes the family', async () => {
+    const c = await registered('Logout');
+    const first = await refresh(c);
+    expect((await c.req('POST', '/auth/logout', { refreshToken: first.body.refreshToken })).status).toBe(200);
+    expect((await refresh(c, first.body.refreshToken)).status).toBe(401);
+  });
+});
+
+describe('rolling back to the previous server version', () => {
+  it('rows inserted without a family (as the old code does) get their own family', async () => {
+    const c = await registered('OldServer');
+    const hash = sha256(`old-server-${randomUUID()}`);
+    await prisma.$executeRaw`INSERT INTO "RefreshToken" ("id", "userId", "deviceHash", "tokenHash", "expiresAt", "createdAt")
+      VALUES (gen_random_uuid(), ${c.userId}::uuid, 'dev-hash', ${hash}, NOW() + interval '1 day', NOW())`;
+    const row = await prisma.refreshToken.findUnique({ where: { tokenHash: hash } });
+    expect(row?.familyId).toMatch(/^[0-9a-f-]{36}$/);
+    const others = await prisma.refreshToken.count({ where: { familyId: row!.familyId } });
+    expect(others).toBe(1);
+  });
+
+  it('a spent token is no longer in RefreshToken, so the old code (which knows no "spent" state) would refuse it', async () => {
+    const c = await registered('Rollback');
+    const spent = c.refreshToken;
+    expect((await refresh(c)).status).toBe(200);
+    expect(await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(spent) } })).toBeNull();
+    expect(await prisma.spentRefreshToken.findUnique({ where: { tokenHash: sha256(spent) } })).not.toBeNull();
+  });
+});
+
+describe('password change', () => {
+  it('needs the current password', async () => {
+    const c = await registered('PwWrong');
+    const r = await c.req('POST', '/me/password', { currentPassword: 'not-it-at-all', newPassword: 'brand-new-pass' });
+    expect(r.status).toBe(403);
+    expect(r.body.error).toBe('wrong_password');
+  });
+
+  it('guests have no password to change', async () => {
+    const g = await mk().guest('PwGuest');
+    expect((await g.req('POST', '/me/password', { currentPassword: 'whatever1', newPassword: 'brand-new-pass' })).status).toBe(400);
+  });
+
+  it('changes the password, signs out every other device at once and keeps this one', async () => {
+    const a = await registered('PwChange');
+    const other = await loginAs(a.email);
+    expect((await other.req('GET', '/me')).status).toBe(200); // warms the auth cache for this user
+    await other.connect();
+    const disconnected = new Promise<void>((res) => other.socket!.once('disconnect', () => res()));
+
+    const r = await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' });
+    expect(r.status).toBe(200);
+
+    // Other device: refresh token gone, the cached access token refused right away, socket kicked.
+    expect((await refresh(other)).status).toBe(401);
+    expect((await other.req('GET', '/me')).status).toBe(401);
+    await disconnected;
+    // Reconnecting with the revoked access token is refused too.
+    await expect(other.connect()).rejects.toThrow();
+
+    // This device keeps working with the new tokens.
+    Object.assign(a, { token: r.body.accessToken, refreshToken: r.body.refreshToken });
+    expect((await a.req('GET', '/me')).status).toBe(200);
+    expect((await refresh(a)).status).toBe(200);
+
+    const fresh = mk();
+    expect((await fresh.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: fresh.deviceId })).status).toBe(401);
+    expect((await mk().req('POST', '/auth/login', { email: a.email, password: 'brand-new-pass', deviceId: 'dev-fresh-002' })).status).toBe(200);
+  });
+});
+
+describe('sign out other devices', () => {
+  it('revokes every other device but keeps this one signed in', async () => {
+    const a = await registered('LogoutOthers');
+    const other = await loginAs(a.email);
+    const r = await a.req('POST', '/auth/logout-others');
+    expect(r.status).toBe(200);
+    expect((await refresh(other)).status).toBe(401);
+    expect((await other.req('GET', '/me')).status).toBe(401);
+    Object.assign(a, { token: r.body.accessToken, refreshToken: r.body.refreshToken });
+    expect((await a.req('GET', '/me')).status).toBe(200);
+    expect((await refresh(a)).status).toBe(200);
+  });
+
+  it('forgets the other devices as known devices (they hit the per-email ceiling again)', async () => {
+    const a = await registered('ForgetDevices');
+    const other = await loginAs(a.email);
+    expect((await a.req('POST', '/auth/logout-others')).status).toBe(200);
+    await redis.set(`loginfail:${a.email}`, 1000, 'EX', 60);
+    const again = mk(other.deviceId);
+    expect((await again.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: other.deviceId })).status).toBe(429);
+    const me = mk(a.deviceId); // the device that stayed is still known
+    expect((await me.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: a.deviceId })).status).toBe(200);
+  });
+});

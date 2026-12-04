@@ -15,8 +15,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 |---|---|---|---|
 | 0A Login, socket, moderation security | merged | `fix/security-0a` / #22 | `c14a04c` |
 | Test isolation (follow-up of 0A) | merged | `fix/test-isolation` / #23 | `e464b53` |
-| 0C CI, gitleaks, Actions pinning | in progress | `ci/security-0c` | |
-| 0B Refresh token families, revocation, account security | pending | | |
+| 0C CI, gitleaks, Actions pinning | merged | `ci/security-0c` / #24 | `11beee7` |
+| 0B Refresh token families, revocation, account security | in progress | `fix/security-0b` | |
 | 0D Deploy config safety, bot auth base | pending | | |
 | 1 Bot core | pending | | |
 | 2 Gateway, REST, SDK | pending | | |
@@ -49,7 +49,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **Tests:** server 86/86.
 - **Codex:** two rounds plus verification. Fixed P0×2 and P1×4, all about local dev data safety (Redis index parsing, collision checks, lock races). Final verdict MERGE-OK.
 
-### 0C (in progress)
+### 0C (#24, merged `11beee7`)
 - **Contents:**
   - `ci.yml`:
     - checks: typecheck, tests against the compose services, build, `npm audit` as a warning only;
@@ -60,6 +60,25 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
   - Third-party actions pinned to commit SHAs. `rust-toolchain` now takes an explicit `toolchain: stable`.
   - CI `permissions: contents: read` and `persist-credentials: false`.
 - **Note:** making CI a required status check is a repository setting. It is left to the user and was not changed.
+- **CI:** green (checks, mobile, secrets).
+- **Codex:** round 1 found no P0/P1 and one P2: gitleaks didn't scan merge-commit patches. Fixed with `--diff-merges=separate`, and checked with a fixture of a token added only in a merge. The verification round on `864b655` returned MERGE-OK.
+
+### 0B (in progress)
+- **Contents:**
+  - Refresh token families. A rotated token moves to a new `SpentRefreshToken` table, so it is never kept in `RefreshToken`.
+  - A spent token replayed from **another** device, or a live token presented from the wrong device, revokes the whole family.
+  - A spent token from the **same** device (an old tab or a parallel request) only gets a 401. Revoking the family there would sign users out of every tab on clients older than this change.
+  - Logout revokes the family.
+  - `User.tokensRevokedAt` plus a millisecond `iatms` claim: revoked access tokens are refused at once over REST and on socket connect. A revocation done on this server is checked on every request, even when the auth cache still holds an older entry.
+  - `POST /me/password` and `POST /auth/logout-others`: revoke every other device, disconnect its sockets, clear the known-device list (`kdev:`) except the current device, and return new tokens for this device.
+  - client-core: before refreshing, a tab picks up a newer token pair that another tab already saved, avoiding a needless 401. API methods for the two new endpoints.
+  - Web: the Account tab has "Change password" and "Sign out other devices". Mobile UI is a follow-up.
+- **Migration:** `20261204120000_refresh_token_families`.
+  - Adds `User.tokensRevokedAt`, `RefreshToken.familyId` (`DEFAULT gen_random_uuid()`, each existing row gets its own family) and the `SpentRefreshToken` table.
+  - Additive only.
+- **Rollback:** the old server still inserts refresh tokens (the column default fills `familyId`). Spent tokens are not in `RefreshToken`, so the old code can't accept them. Limits after a rollback:
+  - access tokens revoked before the rollback are accepted again until they expire (at most 15 minutes);
+  - family revocation and reuse detection stop until the update is redeployed.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).

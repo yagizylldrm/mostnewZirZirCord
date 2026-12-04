@@ -81,8 +81,11 @@ model User {
   /// Set when a guest logs out or goes inactive but has messages others can still see:
   /// the name stays for those messages, the account itself is closed.
   deletedAt       DateTime?
+  /// Access tokens issued before this moment are refused (password change, "sign out other devices").
+  tokensRevokedAt DateTime?
 
   refreshTokens RefreshToken[]
+  spentRefreshTokens SpentRefreshToken[]
   memberships   SessionMember[]
   ownedSessions Session[]       @relation("SessionOwner")
   messages      Message[]
@@ -113,11 +116,29 @@ model RefreshToken {
   userId     String   @db.Uuid
   deviceHash String
   tokenHash  String   @unique
+  /// Every rotation of one sign-in keeps its family; a leaked token revokes the whole family.
+  /// The database default lets an older server version (which doesn't set it) keep inserting rows.
+  familyId   String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   expiresAt  DateTime
   createdAt  DateTime @default(now())
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([familyId])
+}
+
+/// Refresh tokens already rotated away, kept for a while to recognise a replay. Separate from
+/// RefreshToken on purpose: an older server version never sees them, so rolling back can't turn
+/// a spent token valid again.
+model SpentRefreshToken {
+  tokenHash  String   @id
+  familyId   String   @db.Uuid
+  userId     String   @db.Uuid
+  deviceHash String
+  usedAt     DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
 }
 
 model Session {

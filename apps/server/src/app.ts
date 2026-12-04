@@ -58,7 +58,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) throw unauthorized();
     req.auth = await verifyAccessToken(header.slice(7));
-    await assertUserActive(req.auth.userId);
+    await assertUserActive(req.auth.userId, req.auth.issuedAt);
   });
 
   app.setErrorHandler((err, req, reply) => {

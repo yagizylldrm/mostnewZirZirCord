@@ -53,7 +53,7 @@ export function createRealtime(httpServer: HttpServer) {
       const token = socket.handshake.auth?.token;
       if (typeof token !== 'string') throw new Error('missing token');
       const ctx = await verifyAccessToken(token);
-      await assertUserActive(ctx.userId);
+      await assertUserActive(ctx.userId, ctx.issuedAt);
       socket.data.userId = ctx.userId;
       socket.data.deviceHash = ctx.deviceHash;
       socket.data.sessions = new Set();

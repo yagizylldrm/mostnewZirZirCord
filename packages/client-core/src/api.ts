@@ -60,6 +60,16 @@ interface SavedAccount {
 
 export type MediaPurpose = 'avatar' | 'banner' | 'sticker' | 'sessionIcon';
 
+/** Whether an access token expires within a minute (or can't be read). */
+function accessTokenExpiring(token: string) {
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return payload.exp * 1000 - Date.now() < 60_000;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Thin typed REST client. Refreshes the access token automatically on 401 and
  * persists tokens in the platform storage.
@@ -171,13 +181,28 @@ export class ApiClient {
   /** Returns a valid access token (refreshing if it is about to expire). */
   async freshAccessToken(): Promise<string | null> {
     if (!this.tokens) return null;
-    try {
-      const payload = JSON.parse(atob(this.tokens.accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-      if (payload.exp * 1000 - Date.now() < 60_000) await this.refresh();
-    } catch {
-      await this.refresh();
-    }
+    if (accessTokenExpiring(this.tokens.accessToken)) await this.refresh();
     return this.tokens?.accessToken ?? null;
+  }
+
+  /**
+   * Refresh tokens are single-use, and another tab or window of this app may have rotated ours
+   * already and saved the new pair. Picks that up. Returns true if newer tokens were adopted.
+   */
+  private async adoptStoredTokens(): Promise<boolean> {
+    if (!this.tokens || !this.activeId) return false;
+    let saved: SavedAccount[];
+    try {
+      saved = JSON.parse((await this.storage.get(K_ACCOUNTS)) ?? '[]');
+    } catch {
+      return false;
+    }
+    const stored = saved.find((a) => a.user.id === this.activeId)?.tokens;
+    if (!stored || stored.refreshToken === this.tokens.refreshToken) return false;
+    this.tokens = stored;
+    const mine = this.saved.find((a) => a.user.id === this.activeId);
+    if (mine) mine.tokens = stored;
+    return true;
   }
 
   private refresh(): Promise<boolean> {
@@ -185,12 +210,16 @@ export class ApiClient {
       this.refreshing = (async () => {
         if (!this.tokens) return false;
         try {
+          // Another tab may already hold a fresh pair: use it instead of a spent refresh token.
+          if ((await this.adoptStoredTokens()) && !accessTokenExpiring(this.tokens.accessToken)) return true;
           const res = await fetch(`${this.baseUrl}/auth/refresh`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', [CLIENT_HEADER]: this.client },
             body: JSON.stringify({ refreshToken: this.tokens.refreshToken, deviceId: this.deviceId }),
           });
           if (res.status === 401) {
+            // Lost a race with another tab that refreshed at the same moment: use its tokens.
+            if (await this.adoptStoredTokens()) return true;
             await this.setTokens(null);
             this.onAuthLost();
             return false;
@@ -257,6 +286,15 @@ export class ApiClient {
   }
   unregisterPushDevice() {
     return this.request('DELETE', '/push/devices');
+  }
+
+  /** Changes the password; the server signs out every other device and returns new tokens for this one. */
+  async changePassword(currentPassword: string, newPassword: string) {
+    await this.setTokens(await this.request<AuthTokens>('POST', '/me/password', { currentPassword, newPassword }));
+  }
+  /** Signs out every other device of the active account (this one gets new tokens). */
+  async logoutOthers() {
+    await this.setTokens(await this.request<AuthTokens>('POST', '/auth/logout-others'));
   }
 
   async logout() {

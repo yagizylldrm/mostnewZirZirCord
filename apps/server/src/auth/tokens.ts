@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -12,6 +12,8 @@ const REFRESH_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60 days
 export interface AuthContext {
   userId: string;
   deviceHash: string;
+  /** Access token issue time (ms since epoch). */
+  issuedAt: number;
 }
 
 /** Device ids are never stored raw; only an HMAC (used for ban-evasion checks). */
@@ -21,8 +23,10 @@ export function hashDevice(deviceId: string): string {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export async function signAccessToken(ctx: AuthContext): Promise<string> {
-  return new SignJWT({ did: ctx.deviceHash })
+export async function signAccessToken(ctx: Omit<AuthContext, 'issuedAt'>): Promise<string> {
+  // `iatms`: millisecond issue time, so a token minted just before a revocation is refused
+  // even within the same second (the standard `iat` only has whole seconds).
+  return new SignJWT({ did: ctx.deviceHash, iatms: Date.now() })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(ctx.userId)
     .setIssuedAt()
@@ -33,34 +37,54 @@ export async function signAccessToken(ctx: AuthContext): Promise<string> {
 export async function verifyAccessToken(token: string): Promise<AuthContext> {
   try {
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
-    if (!payload.sub || typeof payload.did !== 'string') throw new Error('bad token');
-    return { userId: payload.sub, deviceHash: payload.did };
+    if (!payload.sub || typeof payload.did !== 'string' || typeof payload.iat !== 'number') throw new Error('bad token');
+    const issuedAt = typeof payload.iatms === 'number' ? payload.iatms : payload.iat * 1000;
+    return { userId: payload.sub, deviceHash: payload.did, issuedAt };
   } catch {
     throw unauthorized('Session expired, please sign in again');
   }
 }
 
-/** Short cache so every request doesn't hit the DB; closed/deleted accounts stop working within seconds. */
-const activeCache = new Map<string, number>();
+/**
+ * Short cache so every request doesn't hit the DB: closed/deleted accounts stop working within
+ * seconds. Revocations made by this server apply at once and can't be undone by a stale cache
+ * entry: `revokedHere` is checked on every request, besides the cached database value.
+ */
+const activeCache = new Map<string, { until: number; revokedBefore: number }>();
+const revokedHere = new Map<string, number>();
 export function forgetActiveUser(userId: string) {
   activeCache.delete(userId);
 }
-export async function assertUserActive(userId: string) {
-  const until = activeCache.get(userId);
-  if (until && until > Date.now()) return;
-  const u = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true } });
-  if (!u || u.deletedAt) {
-    activeCache.delete(userId);
-    throw unauthorized('Session expired, please sign in again');
+function markRevoked(userId: string, at: number) {
+  if (revokedHere.size > 10_000) revokedHere.clear(); // the database value still holds after this
+  revokedHere.set(userId, Math.max(at, revokedHere.get(userId) ?? 0));
+  forgetActiveUser(userId);
+}
+/** Throws if the account is closed, or (with `issuedAt`) if that access token was revoked. */
+export async function assertUserActive(userId: string, issuedAt?: number) {
+  let entry = activeCache.get(userId);
+  if (!entry || entry.until <= Date.now()) {
+    const u = await prisma.user.findUnique({ where: { id: userId }, select: { deletedAt: true, tokensRevokedAt: true } });
+    if (!u || u.deletedAt) {
+      activeCache.delete(userId);
+      throw unauthorized('Session expired, please sign in again');
+    }
+    if (activeCache.size > 5000) activeCache.clear();
+    entry = { until: Date.now() + 10_000, revokedBefore: u.tokensRevokedAt?.getTime() ?? 0 };
+    activeCache.set(userId, entry);
   }
-  if (activeCache.size > 5000) activeCache.clear();
-  activeCache.set(userId, Date.now() + 10_000);
+  const revokedBefore = Math.max(entry.revokedBefore, revokedHere.get(userId) ?? 0);
+  if (issuedAt !== undefined && issuedAt < revokedBefore) throw unauthorized('Session expired, please sign in again');
 }
 
-export async function issueTokens(userId: string, deviceHash: string) {
+/** Spent refresh tokens are kept this long so a replay from another device can still be recognised. */
+const SPENT_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+
+export async function issueTokens(userId: string, deviceHash: string, familyId: string = randomUUID()) {
   const refreshToken = randomBytes(48).toString('base64url');
-  // Housekeeping: drop expired rows and keep at most 20 live tokens per user (oldest go first).
+  // Housekeeping: drop expired rows and old spent ones, keep at most 20 live tokens per user (oldest go first).
   await prisma.refreshToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+  await prisma.spentRefreshToken.deleteMany({ where: { userId, usedAt: { lt: new Date(Date.now() - SPENT_KEEP_MS) } } });
   const stale = await prisma.refreshToken.findMany({
     where: { userId },
     orderBy: { createdAt: 'desc' },
@@ -72,6 +96,7 @@ export async function issueTokens(userId: string, deviceHash: string) {
     data: {
       userId,
       deviceHash,
+      familyId,
       tokenHash: sha256(refreshToken),
       expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
     },
@@ -81,18 +106,49 @@ export async function issueTokens(userId: string, deviceHash: string) {
   return { accessToken, refreshToken };
 }
 
-/** Rotates a refresh token (old one is consumed). */
+/**
+ * Rotates a refresh token. The presented token is consumed (moved to SpentRefreshToken) and a new
+ * one is issued in the same family.
+ *
+ * A spent token presented again from *another* device, or any token presented with the wrong
+ * device, means it leaked: the whole family is revoked, so whoever holds the newest token
+ * (thief or owner) is signed out. A spent token from the *same* device is just refused: that is
+ * what an older tab or a parallel request does (clients before this version can't pick up a
+ * newer token another tab stored), and revoking for it would sign the user out of every tab.
+ */
 export async function rotateRefreshToken(refreshToken: string, deviceHash: string) {
-  const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) } });
-  if (!row || row.expiresAt < new Date() || row.deviceHash !== deviceHash) {
-    if (row) await prisma.refreshToken.delete({ where: { id: row.id } }).catch(() => {});
-    throw unauthorized('Session expired, please sign in again');
+  const tokenHash = sha256(refreshToken);
+  const expired = () => unauthorized('Session expired, please sign in again');
+  const row = await prisma.refreshToken.findUnique({ where: { tokenHash } });
+  if (!row) {
+    const spent = await prisma.spentRefreshToken.findUnique({ where: { tokenHash } });
+    if (spent && spent.deviceHash !== deviceHash) {
+      await revokeFamily(spent.familyId);
+      console.warn(`[auth] spent refresh token replayed from another device for user ${spent.userId}: token family revoked`);
+    }
+    throw expired();
+  }
+  if (row.deviceHash !== deviceHash) {
+    await revokeFamily(row.familyId);
+    console.warn(`[auth] refresh token presented by another device for user ${row.userId}: token family revoked`);
+    throw expired();
+  }
+  if (row.expiresAt < new Date()) {
+    await revokeFamily(row.familyId);
+    throw expired();
   }
   // Atomic consume: a concurrent second use of the same token must fail.
   const consumed = await prisma.refreshToken.deleteMany({ where: { id: row.id } });
-  if (consumed.count !== 1) throw unauthorized('Session expired, please sign in again');
+  if (consumed.count !== 1) throw expired();
+  await prisma.spentRefreshToken
+    .create({ data: { tokenHash, familyId: row.familyId, userId: row.userId, deviceHash: row.deviceHash } })
+    .catch(() => {}); // only for replay detection; never blocks the rotation
   await assertUserActive(row.userId);
-  return { userId: row.userId, ...(await issueTokens(row.userId, deviceHash)) };
+  return { userId: row.userId, ...(await issueTokens(row.userId, deviceHash, row.familyId)) };
+}
+
+async function revokeFamily(familyId: string) {
+  await prisma.refreshToken.deleteMany({ where: { familyId } });
 }
 
 /** The user a (valid, unexpired) refresh token belongs to, if any. */
@@ -104,11 +160,28 @@ export async function findRefreshTokenOwner(refreshToken: string) {
   return row && row.expiresAt > new Date() ? row.user : null;
 }
 
-/** Revokes a refresh token and returns the id of the user it belonged to (null if unknown). */
+/** Signs a device out: revokes the token's whole family. Returns the owner's id (null if unknown). */
 export async function revokeRefreshToken(refreshToken: string): Promise<string | null> {
-  const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) }, select: { userId: true } });
-  await prisma.refreshToken.deleteMany({ where: { tokenHash: sha256(refreshToken) } });
-  return row?.userId ?? null;
+  const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) }, select: { userId: true, familyId: true } });
+  if (!row) return null;
+  await revokeFamily(row.familyId);
+  return row.userId;
+}
+
+/**
+ * Signs out every device except the caller's: all refresh tokens go, access tokens issued until
+ * now stop working (immediately on this server), and only this device stays "known" for the
+ * login lockout. Returns fresh tokens for the caller; the caller disconnects other sockets.
+ */
+export async function revokeAllSessions(userId: string, keepDeviceHash: string) {
+  const now = new Date();
+  await prisma.$transaction([
+    prisma.refreshToken.deleteMany({ where: { userId } }),
+    prisma.user.update({ where: { id: userId }, data: { tokensRevokedAt: now } }),
+  ]);
+  markRevoked(userId, now.getTime());
+  await forgetKnownDevices(userId);
+  return issueTokens(userId, keepDeviceHash); // remembers this device again
 }
 
 // ------------------------------------------------------------ known devices
