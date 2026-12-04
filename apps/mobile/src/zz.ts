@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { Vibration } from 'react-native';
-import { type AppState, CallManager, type CallState, ZirZirClient } from '@zirzircord/client-core';
+import { type AppState, CallManager, type CallState, ZirZirClient, linkVoiceState } from '@zirzircord/client-core';
 import { DEV_API_URL, PRODUCTION_API_URL } from '@zirzircord/shared';
 import { setDndCheck, sounds } from './sounds';
 import { storage } from './storage';
@@ -18,6 +18,7 @@ const isObsoleteServer = (url: string) => /\.sslip\.io(?::\d+)?(?:\/|$)/i.test(u
 
 export let zz: ZirZirClient;
 export let call: CallManager;
+let unlinkVoice: (() => void) | undefined;
 
 /** Creates the client for a server URL (users can point the app at their own server). */
 export async function initClient(serverOverride?: string) {
@@ -48,6 +49,8 @@ export async function initClient(serverOverride?: string) {
   zz.onChannelGone = (cid) => {
     if (call.state.channelId === cid) call.leave();
   };
+  unlinkVoice?.();
+  unlinkVoice = linkVoiceState(zz, call);
   await zz.start();
   return server;
 }

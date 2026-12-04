@@ -9,6 +9,7 @@ import type {
   PublicUser,
   SessionDTO,
   SessionSnapshot,
+  VoiceFlags,
 } from './types';
 
 export type Ack<T> = (res: { ok: true; data: T } | { ok: false; error: string; message: string }) => void;
@@ -39,6 +40,8 @@ export interface ServerToClientEvents {
   'voice:state': (p: { sessionId: string; channelId: string; participants: string[] }) => void;
   /** Who shares their screen in a voice channel (shown in the sidebar, also to people not in the call). */
   'voice:screens': (p: { sessionId: string; channelId: string; sharers: string[] }) => void;
+  /** Who muted / deafened themselves in a voice channel (everyone in the session sees the icons). */
+  'voice:flags': (p: { sessionId: string; channelId: string; flags: Record<string, VoiceFlags> }) => void;
   'user:updated': (u: PublicUser) => void;
   /** A member of this session deleted their account: their messages now show as "Deleted user". */
   'user:deleted': (p: { sessionId: string; userId: string }) => void;
@@ -55,4 +58,6 @@ export interface ClientToServerEvents {
   typing: (channelId: string) => void;
   /** This device shows notifications itself (false: mobile app in the background → use push instead). */
   'client:state': (p: { notifyLocally: boolean }) => void;
+  /** My own mute / deafen in the voice channel I'm in. */
+  'voice:self': (p: { channelId: string; muted: boolean; deafened: boolean }) => void;
 }

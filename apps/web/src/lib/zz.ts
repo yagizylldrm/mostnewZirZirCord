@@ -1,4 +1,4 @@
-import { type AppState, CallManager, type CallState, type SoundEvent, ZirZirClient, webStorage } from '@zirzircord/client-core';
+import { type AppState, CallManager, type CallState, type SoundEvent, ZirZirClient, linkVoiceState, webStorage } from '@zirzircord/client-core';
 import { type Bindings, DEV_API_URL, PRODUCTION_API_URL, parseBindings } from '@zirzircord/shared';
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
@@ -37,6 +37,8 @@ export function setSoundHook(fn: typeof soundHook) {
   soundHook = fn;
 }
 zz.onSound = (e) => soundHook(e);
+
+linkVoiceState(zz, call);
 
 zz.onSessionGone = (sid) => {
   if (call.state.sessionId === sid) call.leave();

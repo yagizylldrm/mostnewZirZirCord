@@ -5,6 +5,7 @@ import type {
   PresenceState,
   ServerToClientEvents,
   SessionSnapshot,
+  VoiceFlags,
 } from '@zirzircord/shared';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -25,6 +26,9 @@ export interface SocketData {
 }
 export type IO = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
+const decodeFlags = (raw: Record<string, string>): Record<string, VoiceFlags> =>
+  Object.fromEntries(Object.entries(raw).map(([uid, v]) => [uid, { muted: v.includes('m'), deafened: v.includes('d') }]));
+
 /** Redis keys */
 const K = {
   presence: (sid: string) => `pres:${sid}`, // ZSET userId -> since(ms)
@@ -32,6 +36,8 @@ const K = {
   host: (sid: string) => `host:${sid}`,
   voice: (cid: string) => `voice:${cid}`, // SET userIds in a voice channel
   screens: (cid: string) => `screen:${cid}`, // SET userIds sharing their screen in a voice channel
+  // HASH userId -> 'm' (muted) / 'd' (deafened) / 'md' / ''. Not under voice:* (that prefix is scanned for occupants).
+  vflags: (cid: string) => `vflags:${cid}`,
 };
 
 type CloseReason = 'empty' | 'deleted' | 'expired';
@@ -85,6 +91,27 @@ export class SessionHub {
     else await redis.srem(K.voice(channelId), userId);
     const participants = await redis.smembers(K.voice(channelId));
     this.io.to(rooms.session(sessionId)).emit('voice:state', { sessionId, channelId, participants });
+    // Leaving clears their mute / deafen icons there.
+    if (!joined && (await redis.hdel(K.vflags(channelId), userId))) await this.broadcastFlags(sessionId, channelId);
+  }
+
+  async getVoiceFlags(channelIds: string[]): Promise<Record<string, Record<string, VoiceFlags>>> {
+    const out: Record<string, Record<string, VoiceFlags>> = {};
+    await Promise.all(channelIds.map(async (cid) => (out[cid] = decodeFlags(await redis.hgetall(K.vflags(cid))))));
+    return out;
+  }
+
+  /** Someone reports their own mute / deafen in a voice channel. */
+  async setVoiceFlags(sessionId: string, channelId: string, userId: string, flags: VoiceFlags) {
+    const value = `${flags.muted ? 'm' : ''}${flags.deafened ? 'd' : ''}`;
+    if ((await redis.hget(K.vflags(channelId), userId)) === value) return;
+    await redis.hset(K.vflags(channelId), userId, value);
+    await this.broadcastFlags(sessionId, channelId);
+  }
+
+  private async broadcastFlags(sessionId: string, channelId: string) {
+    const flags = decodeFlags(await redis.hgetall(K.vflags(channelId)));
+    this.io.to(rooms.session(sessionId)).emit('voice:flags', { sessionId, channelId, flags });
   }
 
   async getScreenState(channelIds: string[]): Promise<Record<string, string[]>> {
@@ -121,6 +148,12 @@ export class SessionHub {
     if (next.length) multi.sadd(K.voice(channelId), ...next);
     await multi.exec();
     this.io.to(rooms.session(sessionId)).emit('voice:state', { sessionId, channelId, participants: next });
+    // Drop the icons of anyone who is gone.
+    const gone = (await redis.hkeys(K.vflags(channelId))).filter((uid) => !next.includes(uid));
+    if (gone.length) {
+      await redis.hdel(K.vflags(channelId), ...gone);
+      await this.broadcastFlags(sessionId, channelId);
+    }
   }
 
   /** Channel ids that currently have recorded voice occupants. */
@@ -129,7 +162,8 @@ export class SessionHub {
   }
 
   async clearVoiceChannel(sessionId: string, channelId: string) {
-    await redis.del(K.voice(channelId), K.screens(channelId));
+    await redis.del(K.voice(channelId), K.screens(channelId), K.vflags(channelId));
+    this.io.to(rooms.session(sessionId)).emit('voice:flags', { sessionId, channelId, flags: {} });
     this.io.to(rooms.session(sessionId)).emit('voice:screens', { sessionId, channelId, sharers: [] });
     this.io.to(rooms.session(sessionId)).emit('voice:state', { sessionId, channelId, participants: [] });
   }
@@ -199,6 +233,7 @@ export class SessionHub {
         presence,
         voice: await this.getVoiceState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
         screens: await this.getScreenState(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
+        voiceFlags: await this.getVoiceFlags(visible.filter((c) => c.type === 'VOICE').map((c) => c.id)),
         notify: { level: member.notifyLevel, mutedUntil: member.mutedUntil?.toISOString() ?? null },
         channelMutes: Object.fromEntries(mutes.map((m) => [m.channelId, m.mutedUntil?.toISOString() ?? null])),
         channelNotify: Object.fromEntries(channelNotify.map((c) => [c.channelId, c.level])),
@@ -289,7 +324,7 @@ export class SessionHub {
 
     const pipeline = redis.pipeline();
     pipeline.del(K.presence(sessionId), K.host(sessionId));
-    for (const c of channels) pipeline.del(K.voice(c.id), K.screens(c.id));
+    for (const c of channels) pipeline.del(K.voice(c.id), K.screens(c.id), K.vflags(c.id));
     await pipeline.exec();
     const connKeys = await scanKeys(`conns:${sessionId}:*`);
     if (connKeys.length) await redis.del(...connKeys);

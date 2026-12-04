@@ -67,3 +67,42 @@ describe('screen share in the sidebar', () => {
     expect((await b.waitFor('voice:screens', (p) => p.channelId === voice.id)).sharers).toEqual([]);
   });
 });
+
+describe('mute and deafen icons', () => {
+  it('shows my own mute / deafen to everyone in the session and clears it when I leave', async () => {
+    const a = await (await mk().guest('Talker')).connect();
+    const b = await (await mk().guest('Listener')).connect();
+    const outsider = await (await mk().guest('Outsider')).connect();
+    const s = (await a.req('POST', '/sessions', { name: 'Flags' })).body.session;
+    const snapA = await a.enter(s.id);
+    await b.req('POST', '/sessions/join', { code: s.code });
+    await b.enter(s.id);
+    const voice = snapA.channels.find((c) => c.type === 'VOICE')!;
+    const room = { name: roomName(s.id, voice.id), sid: 'RM_f' };
+    await webhook({ event: 'participant_joined', room, participant: { identity: a.userId } });
+
+    a.socket!.emit('voice:self', { channelId: voice.id, muted: true, deafened: false });
+    const muted = await b.waitFor('voice:flags', (p) => p.channelId === voice.id && p.flags[a.userId]?.muted);
+    expect(muted.flags[a.userId]).toEqual({ muted: true, deafened: false });
+
+    a.socket!.emit('voice:self', { channelId: voice.id, muted: true, deafened: true });
+    await b.waitFor('voice:flags', (p) => p.flags[a.userId]?.deafened);
+
+    // A late joiner gets it in the snapshot.
+    const c = await (await mk().guest('Latecomer')).connect();
+    await c.req('POST', '/sessions/join', { code: s.code });
+    expect((await c.enter(s.id)).voiceFlags[voice.id][a.userId]).toEqual({ muted: true, deafened: true });
+
+    // Not a member: ignored. Bad payloads: ignored.
+    outsider.socket!.emit('voice:self', { channelId: voice.id, muted: true, deafened: true });
+    a.socket!.emit('voice:self', { channelId: voice.id, muted: 'yes', deafened: true } as never);
+    await new Promise((r) => setTimeout(r, 300));
+    const snap = await c.enter(s.id);
+    expect(Object.keys(snap.voiceFlags[voice.id])).toEqual([a.userId]);
+
+    // Leaving the channel clears the icons.
+    b.clearEvents();
+    await webhook({ event: 'participant_left', room, participant: { identity: a.userId } });
+    expect((await b.waitFor('voice:flags', (p) => p.channelId === voice.id)).flags).toEqual({});
+  });
+});

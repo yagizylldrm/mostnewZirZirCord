@@ -27,6 +27,7 @@ import { call, ui, useApp, useCall, useUi } from '../lib/zz';
 import { Avatar, cx } from './ui';
 import { ParticipantMenu } from './ParticipantMenu';
 import { VideoEl } from './VideoEl';
+import { VoiceStatusIcons } from './VoiceStatus';
 
 const qualityColor = {
   excellent: 'text-ok',
@@ -40,8 +41,9 @@ function Tile({ p, sessionId, big, onFocus }: { p: CallParticipant; sessionId: s
   const view = useApp((s) => s.sessions[sessionId]);
   const member = view?.members[p.id];
   const [menu, setMenu] = useState(false);
-  const channelId = useCall((c) => c.channelId)!;
+  const { channelId, myDeaf } = useCall((c) => ({ channelId: c.channelId!, myDeaf: c.deafened }));
   const name = member?.nickname || member?.user.displayName || p.name;
+  const deafened = p.isLocal ? myDeaf : !!view?.voiceFlags?.[channelId]?.[p.id]?.deafened;
 
   return (
     <div
@@ -59,7 +61,7 @@ function Tile({ p, sessionId, big, onFocus }: { p: CallParticipant; sessionId: s
       )}
       <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-md bg-black/60 px-2 py-1 text-sm">
         {p.userMuted && <VolumeX size={14} className="text-danger" aria-label="Muted by you" />}
-        {(p.micMuted || p.serverMuted) && <MicOff size={14} className="text-danger" aria-label={p.serverMuted ? 'Muted by a moderator' : 'Muted'} />}
+        <VoiceStatusIcons muted={p.micMuted} deafened={deafened} serverMuted={p.serverMuted} selfTone="text-white/80" />
         {p.serverMuted && <span className="text-[10px] font-bold text-danger">MOD MUTED</span>}
         <span className="max-w-40 truncate">{name}</span>
         <Wifi size={12} className={qualityColor[p.quality]} />

@@ -14,6 +14,7 @@ import type {
   SessionDTO,
   SetSessionListItem,
   StickerDTO,
+  VoiceFlags,
 } from '@zirzircord/shared';
 
 export interface SessionView {
@@ -27,6 +28,8 @@ export interface SessionView {
   voice: Record<string, string[]>;
   /** channelId -> who shares their screen there */
   screens: Record<string, string[]>;
+  /** channelId -> userId -> self mute / deafen */
+  voiceFlags: Record<string, Record<string, VoiceFlags>>;
 }
 
 /** A message as shown in the UI: server messages plus the sender's own optimistic ones. */

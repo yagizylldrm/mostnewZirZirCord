@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentView } from '../components/Attachments';
 import { Composer } from '../components/Composer';
 import { FormattedText } from '../components/FormattedText';
+import { VoiceStatusIcons } from '../components/VoiceStatus';
 import { Avatar, Banner, Btn, RoleBadge, RoundBtn, Sheet, showActions, type SheetAction } from '../components/ui';
 import { C, s } from '../theme';
 import { call, useApp, useCall, zz } from '../zz';
@@ -434,7 +435,7 @@ function NewChannelSheet({ sessionId, type, visible, onClose }: { sessionId: str
 
 function VoiceTab({ sessionId }: { sessionId: string }) {
   const view = useApp((st) => st.sessions[sessionId]);
-  const c = useCall((c) => ({ status: c.status, sessionId: c.sessionId, channelId: c.channelId }));
+  const c = useCall((c) => ({ status: c.status, sessionId: c.sessionId, channelId: c.channelId, mic: c.micEnabled, deaf: c.deafened }));
   const [newChannel, setNewChannel] = useState(false);
   if (!view) return null;
   const inThis = c.sessionId === sessionId && c.status !== 'idle';
@@ -473,6 +474,11 @@ function VoiceTab({ sessionId }: { sessionId: string }) {
                         >
                           <Avatar name={memberName(view, uid)} url={view.members[uid]?.user.avatarUrl} staticUrl={view.members[uid]?.user.avatarStaticUrl} size={22} />
                           <Text style={s.muted}>{memberName(view, uid)}</Text>
+                          <VoiceStatusIcons
+                            muted={uid === zz.state.me?.id && c.channelId === ch.id ? !c.mic : view.voiceFlags?.[ch.id]?.[uid]?.muted}
+                            deafened={uid === zz.state.me?.id && c.channelId === ch.id ? c.deaf : view.voiceFlags?.[ch.id]?.[uid]?.deafened}
+                            serverMuted={view.members[uid]?.serverMuted}
+                          />
                           {(view.screens?.[ch.id] ?? []).includes(uid) && <LiveBadge />}
                         </Pressable>
                       ))}
@@ -553,10 +559,14 @@ function CallStage({ sessionId }: { sessionId: string }) {
               ) : (
                 <Avatar name={memberName(view, p.id)} url={member?.user.avatarUrl} staticUrl={member?.user.avatarStaticUrl} size={56} speaking={p.speaking} />
               )}
-              <Text style={{ position: 'absolute', left: 6, bottom: 6, color: 'white', backgroundColor: '#0009', paddingHorizontal: 6, borderRadius: 4, fontSize: 12 }}>
-                {p.serverMuted ? '🔇 MOD MUTED · ' : p.micMuted ? '🔇 ' : ''}
-                {memberName(view, p.id)}
-              </Text>
+              <View style={{ position: 'absolute', left: 6, bottom: 6, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#0009', paddingHorizontal: 6, borderRadius: 4 }}>
+                <VoiceStatusIcons
+                  muted={p.micMuted}
+                  deafened={p.isLocal ? c.deaf : !!view?.voiceFlags?.[c.channelId ?? '']?.[p.id]?.deafened}
+                  serverMuted={p.serverMuted}
+                />
+                <Text style={{ color: 'white', fontSize: 12 }}>{memberName(view, p.id)}</Text>
+              </View>
             </Pressable>
           );
         })}
