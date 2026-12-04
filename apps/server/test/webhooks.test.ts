@@ -192,6 +192,7 @@ describe('webhooks', () => {
     const { formatGithubEvent } = await import('../src/webhooks/github');
     const t = formatGithubEvent('push', { ref: 'refs/heads/' + 'b'.repeat(5000), repository: { full_name: 'r'.repeat(200_000) }, sender: { login: 's'.repeat(5000) }, commits: Array.from({ length: 9 }, () => ({ id: 'abc', message: 'm'.repeat(5000) })) })!;
     expect(t.length).toBeLessThan(2000);
+    expect(formatGithubEvent('issues', { action: 'opened', issue: { number: '<@'.repeat(5000), title: 'x' } })!.length).toBeLessThan(400);
   });
 
   it('secrets never appear in logs or at rest', () => {

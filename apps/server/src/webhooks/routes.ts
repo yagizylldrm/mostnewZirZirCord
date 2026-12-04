@@ -148,6 +148,8 @@ export async function webhookRoutes(app: FastifyInstance) {
     const urlSecret = newUrlSecret();
     const signingSecret = body.signing ? newSigningSecret() : undefined;
     const hook = await prisma.$transaction(async (tx) => {
+      // Lock order session → channel (same as session and channel deletion).
+      await tx.$queryRaw`SELECT 1 FROM "Session" WHERE id = ${channel.sessionId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT 1 FROM "Channel" WHERE id = ${id}::uuid FOR UPDATE`;
       if ((await tx.webhook.count({ where: { channelId: id } })) >= MAX_WEBHOOKS_PER_CHANNEL) throw conflict(`At most ${MAX_WEBHOOKS_PER_CHANNEL} webhooks per channel`, 'webhook_limit');
       // Its own account: a member of the session (so messages show its name), never able to sign in.
@@ -281,8 +283,9 @@ export async function webhookRoutes(app: FastifyInstance) {
       const text = formatGithubEvent(event, payload);
       if (!text) return reply.code(204).send();
       // Text from GitHub is outside content: no mention tokens.
-      const bounded = text.length > LIMITS.message ? `${text.slice(0, LIMITS.message - 1)}…` : text;
-      await post(w, bounded.replace(/<@/g, '<​@'));
+      // Neutralise mentions first, then bound what is actually stored.
+      const safe = text.replace(/<@/g, '<​@');
+      await post(w, safe.length > LIMITS.message ? `${safe.slice(0, LIMITS.message - 1)}…` : safe);
       return { ok: true };
     });
   });

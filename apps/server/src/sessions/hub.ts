@@ -353,6 +353,7 @@ export class SessionHub {
       // Webhook accounts belong to the session only: they go with it, in the same transaction and
       // with its channels locked (webhook creation locks its channel), so none is left behind.
       await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "Session" WHERE id = ${sessionId}::uuid FOR UPDATE`;
         await tx.$queryRaw`SELECT 1 FROM "Channel" WHERE "sessionId" = ${sessionId}::uuid FOR UPDATE`;
         await deleteWebhookAccountsTx(tx, { sessionId });
         await tx.session.delete({ where: { id: sessionId } }); // cascades members, channels, messages, bans, attachments
