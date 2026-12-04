@@ -131,6 +131,28 @@ export function canModerate(actor: Subject, target: Subject): boolean {
   return rankOf(a) > rankOf(t.role ? t : { role: 'MEMBER' });
 }
 
+/**
+ * Whether `actor` may delete a message: always their own; someone else's only with
+ * message.deleteAny and when they outrank the author (nobody deletes the owner's, mods
+ * don't delete each other's). Messages of people who left or were deleted have no author
+ * to outrank (`author` null).
+ */
+export function canDeleteMessage(actor: Subject, actorId: string, authorId: string | null, author: Subject | null): boolean {
+  if (authorId && authorId === actorId) return true;
+  if (!can(actor, 'message.deleteAny')) return false;
+  return !author || canModerate(actor, author);
+}
+
+/**
+ * Whether `actor` (who already has the ban permission) may lift a ban issued by `issuer`:
+ * their own bans, bans by people who are no longer members (`issuer` null), and bans by
+ * someone they outrank. So a mod can't undo the owner's or another mod's ban.
+ */
+export function canLiftBan(actor: Subject, actorId: string, issuerId: string, issuer: Subject | null): boolean {
+  if (issuerId === actorId) return true;
+  return !issuer || canModerate(actor, issuer);
+}
+
 /** Whether `actor` may edit/delete a channel created by `creatorId`. */
 export function canManageChannel(subject: Subject, actorId: string, creatorId: string | null): boolean {
   const a = asActor(subject);

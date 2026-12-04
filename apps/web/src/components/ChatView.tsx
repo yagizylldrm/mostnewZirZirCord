@@ -1,5 +1,5 @@
-import { QUICK_REACTIONS, can, formatPlainText, isJumboEmoji } from '@zirzircord/shared';
-import { type LocalMessage, memberName, mentionsToText, mediaLabel, myActor, memberColor } from '@zirzircord/client-core';
+import { QUICK_REACTIONS, canDeleteMessage, formatPlainText, isJumboEmoji } from '@zirzircord/shared';
+import { type LocalMessage, actorOf, memberName, mentionsToText, mediaLabel, myActor, memberColor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { Clock, Copy, Hash, Pencil, Reply, SmilePlus, Trash2, Users } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -118,7 +118,9 @@ function MessageList({ sessionId, channelId, onReply }: { sessionId: string; cha
     if (el.scrollTop < 200 && cm?.hasMore && !cm.loading) zz.loadOlder(channelId).catch(() => {});
   };
 
-  const canDeleteAny = can(myActor(view, meId), 'message.deleteAny');
+  const me = myActor(view, meId);
+  // Same rule as the server: someone else's message only with message.deleteAny and a higher rank than its author.
+  const canDelete = (authorId: string | null) => canDeleteMessage(me, meId, authorId, authorId && view?.members[authorId] ? actorOf(view, authorId) : null);
 
   // Click a reply's quote: scroll to the original (loading older history if it isn't on screen yet) and flash it.
   const [flashId, setFlashId] = useState<string | null>(null);
@@ -174,7 +176,7 @@ function MessageList({ sessionId, channelId, onReply }: { sessionId: string; cha
                 grouped={!!grouped}
                 sessionId={sessionId}
                 replyTo={m.replyToId ? items.find((x) => x.id === m.replyToId) : undefined}
-                canDelete={m.authorId === meId || canDeleteAny}
+                canDelete={canDelete(m.authorId)}
                 canEdit={m.authorId === meId}
                 onReply={() => onReply(m)}
                 onJump={m.replyToId ? () => void jumpTo(m.replyToId!) : undefined}

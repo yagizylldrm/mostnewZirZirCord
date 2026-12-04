@@ -1,4 +1,4 @@
-import { forgetActiveUser } from '../auth/tokens';
+import { forgetActiveUser, forgetKnownDevices } from '../auth/tokens';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { withLock } from '../lib/redis';
@@ -95,6 +95,7 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
   const sessionIds = (await prisma.sessionMember.findMany({ where: { userId }, select: { sessionId: true } })).map((m) => m.sessionId);
   await prisma.user.delete({ where: { id: userId } });
   forgetActiveUser(userId);
+  await forgetKnownDevices(userId).catch(() => {});
   clearAccessCache();
 
   // 5. Tell everyone, then cut this user's live connections.
