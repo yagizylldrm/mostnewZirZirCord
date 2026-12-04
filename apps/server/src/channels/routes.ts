@@ -106,6 +106,7 @@ export async function channelRoutes(app: FastifyInstance) {
     // One transaction, channel row locked (webhook creation locks it too): no webhook account can
     // be created in between and be left without its channel.
     const hooks = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Session" WHERE id = ${channel.sessionId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT 1 FROM "Channel" WHERE id = ${id}::uuid FOR UPDATE`;
       const gone = await deleteWebhookAccountsTx(tx, { channelId: id });
       await tx.channel.delete({ where: { id } });
