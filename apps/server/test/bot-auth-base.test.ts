@@ -75,6 +75,26 @@ describe('bot authentication groundwork (Faz 0D)', () => {
     expect(await socketError({ token: user.token, client: 'bot/1.0.0' })).toBe('bot_auth_unavailable');
   });
 
+  it('an allowed web Origin or an open route does not let a bot client skip its rules', async () => {
+    const user = await new Client(base).guest('BotOrigin');
+    clients.push(user);
+    const origin = env.CORS_ORIGINS.split(',')[0].trim();
+    const viaOrigin = await call('GET', '/me', { origin, 'x-zz-client': 'bot/1.0.0', authorization: `Bearer ${user.token}` });
+    expect(viaOrigin.status).toBe(403);
+    expect((await call('GET', '/health', { 'x-zz-client': 'bot/1.0.0' })).status).toBe(403);
+    expect(await socketError({ token: user.token, client: 'bot/1.0.0' })).toBe('bots_disabled');
+    env.BOTS_ENABLED = true;
+    expect((await call('GET', '/me', { origin, 'x-zz-client': 'bot/1.0.0', authorization: `Bearer ${user.token}` })).body.error).toBe('bot_forbidden');
+    expect((await call('GET', '/health', { 'x-zz-client': 'bot/1.0.0' })).body.error).toBe('bot_forbidden');
+  });
+
+  it('the Bot authorization scheme is refused on routes that do not authenticate too', async () => {
+    for (const path of ['/auth/guest', '/auth/login', '/auth/refresh']) {
+      const r = await call('POST', path, { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'b'.repeat(43) }, { displayName: 'BotGuest', deviceId: 'dev-12345678' });
+      expect(r.status, path).toBe(401);
+    }
+  });
+
   it('people are not affected', async () => {
     const user = await new Client(base).guest('Regular');
     clients.push(user);

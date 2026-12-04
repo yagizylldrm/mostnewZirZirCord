@@ -31,7 +31,7 @@ export function parseServerEnv(text) {
   for (const raw of String(text ?? '').split('\n')) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const m = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+    const m = /^(?:export\s+)?([A-Z0-9_]+)=(.*)$/.exec(line);
     if (!m) continue;
     let v = m[2];
     if (v.length >= 2 && ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"')))) v = v.slice(1, -1);
@@ -76,6 +76,10 @@ export function validateServerEnv(env) {
       if (!isUrl(o.replace(/\*/g, 'x'), ['http:', 'https:'])) problems.push(`CORS_ORIGINS has an entry that is not an http(s) origin (#${String(env.CORS_ORIGINS).split(',').indexOf(o) + 1})`);
     }
   }
+  if (env.S3_PUBLIC_ENDPOINT && !isUrl(env.S3_PUBLIC_ENDPOINT, ['http:', 'https:'])) problems.push('S3_PUBLIC_ENDPOINT must be an http(s):// URL');
+  for (const k of ['MAX_UPLOAD_MB', 'PRESENCE_GRACE_SECONDS', 'SESSION_SLEEP_DAYS', 'SESSION_DELETE_AFTER_SLEEP_DAYS']) {
+    if (env[k] !== undefined && !(Number(env[k]) > 0)) problems.push(`${k} must be a positive number`);
+  }
   if (env.CLIENT_CHECK && !['enforce', 'log'].includes(env.CLIENT_CHECK)) problems.push("CLIENT_CHECK must be 'enforce' or 'log'");
   if (env.BOTS_ENABLED !== undefined && !['true', 'false'].includes(String(env.BOTS_ENABLED))) problems.push("BOTS_ENABLED must be 'true' or 'false'");
   for (const [k, v] of Object.entries(env)) {
@@ -105,4 +109,17 @@ export function planServerEnv(current, desired, { updateConfig = false } = {}) {
   const next = { ...current };
   for (const k of added) next[k] = desired[k];
   return { action: added.length ? 'append' : 'keep', next, added, changed: [], removed: [], differing };
+}
+
+/**
+ * The file to write for a plan. Appending keeps the server's file byte for byte (comments,
+ * `export`, quoting) and adds only the new lines; the other actions render the whole file.
+ */
+export function serverEnvText(plan, currentText) {
+  if (plan.action === 'append') {
+    const added = Object.fromEntries(plan.added.map((k) => [k, plan.next[k]]));
+    const base = String(currentText ?? '');
+    return `${base}${base.endsWith('\n') || !base ? '' : '\n'}# Added by deploy-api (new settings)\n${renderServerEnv(added)}`;
+  }
+  return renderServerEnv(plan.next);
 }

@@ -23,7 +23,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseServerEnv, planServerEnv, renderServerEnv, validateServerEnv } from './lib/server-env.mjs';
+import { parseServerEnv, planServerEnv, serverEnvText, validateServerEnv } from './lib/server-env.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const envFile = path.join(root, 'infra/.env.cloud');
@@ -158,9 +158,20 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
 
 log('checking the server configuration…');
-// Read in memory only; never printed or saved locally.
-const currentText = remote(`cat ~/${REMOTE_DIR}/.env 2>/dev/null || true`, { quiet: true }).toString();
-const current = currentText.trim() ? parseServerEnv(currentText) : null;
+/**
+ * Reads a file on the server into memory (never printed or saved locally). null = it doesn't
+ * exist (exit code 3); any other failure stops the deploy, without echoing what was read.
+ */
+function readRemote(file) {
+  try {
+    return execFileSync('ssh', [...sshArgs, `set -o pipefail; f=~/${REMOTE_DIR}/${file}; [ -e "$f" ] || exit 3; cat "$f"`], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+  } catch (e) {
+    if (e?.status === 3) return null;
+    die(`could not read ${file} on the server (ssh exit ${e?.status ?? '?'}); nothing was changed`);
+  }
+}
+const currentText = readRemote('.env');
+const current = currentText === null ? null : parseServerEnv(currentText);
 const plan = planServerEnv(current, serverEnv, { updateConfig: flag('update-config') });
 const nextProblems = validateServerEnv(plan.next);
 if (nextProblems.length) die(`the resulting server configuration would not be valid (nothing was changed):\n  - ${nextProblems.join('\n  - ')}`);
@@ -170,7 +181,7 @@ if (plan.differing.length) {
 if (plan.action === 'keep') log('server .env unchanged');
 else {
   if (current) {
-    remote(`cd ~/${REMOTE_DIR} && umask 077 && cp -p .env .env.backup-${stamp}`);
+    remote(`cd ~/${REMOTE_DIR} && umask 077 && cp .env .env.backup-${stamp} && chmod 600 .env.backup-${stamp}`);
     log(`backed up the server .env as .env.backup-${stamp}`);
   }
   if (plan.action === 'write') log('writing the server .env (first deploy)');
@@ -179,7 +190,7 @@ else {
   if (plan.removed.length) log(`removing settings: ${plan.removed.join(', ')}`);
   let rendered;
   try {
-    rendered = renderServerEnv(plan.next);
+    rendered = serverEnvText(plan, currentText);
   } catch (e) {
     die(e.message);
   }
@@ -190,10 +201,10 @@ else {
 log('uploading compose / Caddy files…');
 for (const f of ['docker-compose.yml', 'Caddyfile']) {
   const local = readFileSync(path.join(root, 'infra/oracle', f));
-  const remoteSum = remote(`sha256sum ~/${REMOTE_DIR}/${f} 2>/dev/null | cut -d' ' -f1 || true`, { quiet: true }).toString().trim();
-  if (remoteSum === sha(local)) continue;
-  if (remoteSum) {
-    remote(`cd ~/${REMOTE_DIR} && cp -p ${f} ${f}.backup-${stamp}`);
+  const remoteText = readRemote(f);
+  if (remoteText !== null && sha(Buffer.from(remoteText)) === sha(local)) continue;
+  if (remoteText !== null) {
+    remote(`cd ~/${REMOTE_DIR} && umask 077 && cp ${f} ${f}.backup-${stamp}`);
     log(`${f} differs on the server: replaced, previous copy kept as ${f}.backup-${stamp}`);
   }
   remote(`cd ~/${REMOTE_DIR} && cat > ${f}.new && mv ${f}.new ${f}`, { input: local });

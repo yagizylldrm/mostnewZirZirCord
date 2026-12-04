@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseServerEnv, planServerEnv, renderServerEnv, validateServerEnv } from './server-env.mjs';
+import { parseServerEnv, planServerEnv, renderServerEnv, serverEnvText, validateServerEnv } from './server-env.mjs';
 
 const good = {
   API_DOMAIN: 'api.example.dev',
@@ -62,4 +62,19 @@ test('--update-config replaces, reporting what changes', () => {
   assert.deepEqual(plan.removed, ['OLD_SETTING']);
   assert.deepEqual(plan.next, good);
   assert.equal(planServerEnv(good, good, { updateConfig: true }).action, 'keep');
+});
+
+test('appending keeps the server file byte for byte and adds only new lines', () => {
+  const currentText = `# production\nexport TRUST_PROXY='1'\nS3_SECRET_KEY=value # rotated\n${renderServerEnv(good)}`;
+  const current = parseServerEnv(currentText);
+  assert.equal(current.TRUST_PROXY, '1'); // export lines are read
+  const plan = planServerEnv(current, { ...good, BOTS_ENABLED: 'false' });
+  const text = serverEnvText(plan, currentText);
+  assert.ok(text.startsWith(currentText));
+  assert.ok(text.endsWith("BOTS_ENABLED='false'\n"));
+});
+
+test('numeric settings and the public S3 URL are validated', () => {
+  const problems = validateServerEnv({ ...good, MAX_UPLOAD_MB: 'oops', S3_PUBLIC_ENDPOINT: 'broken' });
+  assert.equal(problems.length, 2);
 });

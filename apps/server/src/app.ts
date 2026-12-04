@@ -7,7 +7,7 @@ import { authRoutes } from './auth/routes';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
 import { env } from './env';
-import { CLIENT_HEADER, checkClient, corsOriginAllowed, enforceClientCheck } from './lib/client-check';
+import { CLIENT_HEADER, checkClient, corsOriginAllowed, enforceClientCheck, isBotClient } from './lib/client-check';
 import { HttpError, unauthorized } from './lib/errors';
 import { clearAccessCache } from './sessions/access';
 import { gifRoutes } from './gifs/routes';
@@ -43,7 +43,12 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   const OPEN_ROUTES = new Set(['/health', '/webhooks/livekit', '/users/:id/avatar', '/users/:id/banner', '/sessions/:id/icon']);
   app.decorateRequest('botClient', false);
   app.addHook('onRequest', async (req, reply) => {
-    if (req.method === 'OPTIONS' || OPEN_ROUTES.has(req.routeOptions.url ?? '')) return;
+    if (req.method === 'OPTIONS') return;
+    // Bot tokens arrive with Faz 1; until then the scheme is refused on every route.
+    if (req.headers.authorization?.startsWith('Bot ')) return reply.code(401).send({ error: 'unauthorized', message: 'Bot tokens are not accepted' });
+    // Bot clients follow their own rules on every route, the open ones included.
+    const isBot = isBotClient(req.headers[CLIENT_HEADER]);
+    if (!isBot && OPEN_ROUTES.has(req.routeOptions.url ?? '')) return;
     const verdict = checkClient(req.headers.origin, req.headers[CLIENT_HEADER]);
     if (verdict.ok) {
       if (verdict.bot) {

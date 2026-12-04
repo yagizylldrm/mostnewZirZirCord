@@ -46,17 +46,18 @@ export type ClientVerdict =
   | { ok: false; code: 'bad_origin' | 'app_required' | 'bots_disabled'; message: string; always?: true };
 
 export function checkClient(rawOrigin: string | undefined, client: unknown): ClientVerdict {
-  const origin = normalizeOrigin(rawOrigin);
-  if (origin && origin !== 'null') {
-    // Only our own pages can make a browser send our origin, so that alone is enough
-    // (it also keeps already-deployed website builds working).
-    return isAllowedOrigin(origin) ? { ok: true } : { ok: false, code: 'bad_origin', message: 'Requests from this website are not allowed' };
-  }
+  // Bots first: an allowed Origin (or anything else) must not let a bot client skip its rules.
   if (isBotClient(client)) {
     // Refused even when CLIENT_CHECK is only logging. When enabled, a bot client must still
     // authenticate with a bot token, and can only use routes open to bots (app.ts).
     if (!env.BOTS_ENABLED) return { ok: false, code: 'bots_disabled', message: 'Bots are not enabled on this server', always: true };
     return { ok: true, bot: true };
+  }
+  const origin = normalizeOrigin(rawOrigin);
+  if (origin && origin !== 'null') {
+    // Only our own pages can make a browser send our origin, so that alone is enough
+    // (it also keeps already-deployed website builds working).
+    return isAllowedOrigin(origin) ? { ok: true } : { ok: false, code: 'bad_origin', message: 'Requests from this website are not allowed' };
   }
   if (typeof client !== 'string' || !CLIENT_RE.test(client)) {
     return { ok: false, code: 'app_required', message: 'Please use the ZirZirCord app or website' };
