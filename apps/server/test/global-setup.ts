@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,50 +44,29 @@ export default async function setup() {
 }
 
 /**
- * A lock file holding the run's PID. A lock left by a run that died is moved aside with an
- * atomic rename before retrying, so two runs finding the same dead lock can't both take over
- * (the loser's rename fails, and it then sees the winner's live lock).
+ * A lock file holding the run's PID, created exclusively. An existing lock always stops the
+ * run, even if its process has died: taking over a dead lock safely needs an OS lock, and a
+ * wrong takeover would let two runs wipe each other's data. The message says how to clear it.
  */
 function acquireRunLock(): () => void {
   const file = join(tmpdir(), 'zirzircord-server-tests.lock');
-  for (let attempt = 0; attempt < 3; attempt++) {
+  try {
+    writeFileSync(file, String(process.pid), { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    let pid = 0;
     try {
-      writeFileSync(file, String(process.pid), { flag: 'wx' });
-      return () => {
-        // Only remove our own lock.
-        try {
-          if (readFileSync(file, 'utf8') === String(process.pid)) rmSync(file, { force: true });
-        } catch {}
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      let pid = 0;
-      try {
-        pid = Number(readFileSync(file, 'utf8'));
-      } catch {
-        continue; // removed meanwhile: try again
-      }
-      if (pid && isAlive(pid)) {
-        throw new Error(`Another server test run (pid ${pid}) is running. Wait for it to finish; two runs would wipe each other's data.`);
-      }
-      const moved = `${file}.stale-${process.pid}`;
-      try {
-        renameSync(file, moved);
-      } catch {
-        continue; // another run moved it first: retry and find its lock
-      }
-      // If a live run replaced the dead lock between our read and the rename, put its lock back.
-      if (readFileSync(moved, 'utf8') !== String(pid)) {
-        try {
-          linkSync(moved, file); // fails if yet another lock appeared meanwhile; never overwrites
-        } catch {}
-        rmSync(moved, { force: true });
-        throw new Error('Another server test run started at the same time; try again when it finishes.');
-      }
-      rmSync(moved, { force: true });
-    }
+      pid = Number(readFileSync(file, 'utf8'));
+    } catch {}
+    if (pid && isAlive(pid)) throw new Error(`Another server test run (pid ${pid}) is running. Wait for it to finish; two runs would wipe each other's data.`);
+    throw new Error(`A previous server test run (pid ${pid || '?'}) did not finish cleanly. If no tests are running, delete ${file} and run again.`);
   }
-  throw new Error(`Could not take the test run lock ${file}`);
+  return () => {
+    // Only remove our own lock.
+    try {
+      if (readFileSync(file, 'utf8') === String(process.pid)) rmSync(file, { force: true });
+    } catch {}
+  };
 }
 
 function isAlive(pid: number) {

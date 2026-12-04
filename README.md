@@ -61,7 +61,7 @@ npm test -w @zirzircord/shared     # codes + permission matrix
 npm test -w @zirzircord/server     # session lifecycle, host handover, set sessions, bans, uploads (needs infra:up)
 ```
 
-The server tests never use your dev data. Every run first wipes and migrates a separate database, `<dev db>_test` (`zirzircord_test`, created on first use), and flushes Redis database 15. Both are on the local servers from `.env`. Storage (SeaweedFS) and LiveKit are the local dev ones. To use other targets, set `TEST_DATABASE_URL` (the name must end in `_test`) or `TEST_REDIS_URL` (any index except 0). The tests refuse any host other than localhost. Only one run can go at a time: a second run stops with "Another server test run … is using zirzircord_test".
+The server tests never use your dev data. Every run first wipes and migrates a separate database, `<dev db>_test` (`zirzircord_test`, created on first use), and flushes Redis database 15. Both are on the local servers from `.env`. Storage (SeaweedFS) and LiveKit are the local dev ones. To use other targets, set `TEST_DATABASE_URL` (the name must end in `_test`) or `TEST_REDIS_URL` (an index other than 0 and other than the one in `REDIS_URL`, no query options). The tests refuse any host other than localhost. Only one run can go at a time: a second run stops with "Another server test run … is running". If a run was killed before it finished, the next one stops and tells you which lock file to delete.
 
 ### Testing from phones on your Wi-Fi
 

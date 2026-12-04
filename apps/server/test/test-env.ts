@@ -40,13 +40,26 @@ function redisDbIndex(url: URL): number {
   return Number(path);
 }
 
-const redisTarget = (url: URL) => `${url.hostname}:${url.port || '6379'}/${redisDbIndex(url)}`;
+/**
+ * Where a Redis URL points, normalised the way ioredis reads it: loopback aliases are one host,
+ * and a `?db=` query wins over the path. Used to make sure tests never flush the app's database.
+ */
+function redisTarget(url: URL): string {
+  const host = LOCAL_HOSTS.has(url.hostname) ? 'loopback' : url.hostname;
+  const port = url.searchParams.get('port') ?? (url.port || '6379');
+  const queryDb = url.searchParams.get('db');
+  const db = queryDb !== null ? redisDbIndex(new URL(`redis://x/${queryDb}`)) : redisDbIndex(url);
+  return `${host}:${port}/${db}`;
+}
 
 export function testRedisUrl(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.TEST_REDIS_URL;
   const dev = new URL(env.REDIS_URL ?? 'redis://localhost:6379');
   const url = new URL(explicit ?? dev.toString());
   requireLocal(url, 'The test Redis');
+  // Only host, port and path: query options (db, port, …) could make ioredis connect elsewhere than checked here.
+  url.search = '';
+  if (explicit && new URL(explicit).search) throw new UnsafeTestTargetError('TEST_REDIS_URL must not have query options; put the database index in the path.');
   if (!explicit) url.pathname = '/15';
   const db = redisDbIndex(url);
   if (db === 0) throw new UnsafeTestTargetError('The test Redis must use its own database index (not 0, which dev uses). Tests flush it.');
