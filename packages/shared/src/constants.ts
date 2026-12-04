@@ -142,7 +142,7 @@ export const BOT_SCOPE_INFO: Record<BotScope, string> = {
   'messages.write': 'Send messages',
   'members.read': 'See the member list and who is online',
   'voice.connect': 'Join voice channels',
-  'voice.listen': 'Hear what people say in voice (it could record it)',
+  'voice.listen': 'Receive what is shared in voice: audio, and cameras or screens if on (it could record them)',
   'voice.speak': 'Talk or play audio in voice',
   moderation: 'Use the moderation permissions its role has',
 };

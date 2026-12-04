@@ -169,9 +169,11 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - SDK subpath `@zirzircord/bot-sdk/voice` (`VoiceConnection`: join, player, incoming audio, disconnected) on `@livekit/rtc-node` 1.2.3, verified against LiveKit server 1.13.11; example `examples/music-bot.ts` (ffmpeg, files only from MUSIC_DIR).
 - Dev/CI LiveKit image pinned to `v1.13.11@sha256:25cd…3d20` (production compose untouched).
 - Tests: `bot-voice.test.ts` against the local LiveKit (real connections): token grants, speak revocation in LiveKit, removal on scope revoke / bot removal / token rotation, webhook re-check, sleeping session; server suite 163/163.
-- Known limits: recording by a bot owner can't be prevented; removals wait for LiveKit if it is down.
+- Review round 1 (Codex): P1 `voice.listen` also covers video in LiveKit (no audio-only subscribe right) → scope text and docs now say so; P1 deleted rooms skipped the join re-check; P1 concurrent voice syncs could restore revoked rights → all voice syncs queued per bot; P1 failed LiveKit calls dropped → strict errors + periodic re-check of every bot participant; P1 voice tokens survived API token rotation → `gen` in metadata, checked on join and periodically; P1/P2 music example: symlinks, whole-file buffering, cross-session commands; P2 people's voice-token rate limit lowered by mistake → only bots get 20/min.
+- Known limits: recording by a bot owner can't be prevented; `voice.listen` includes cameras/screens; removals wait for LiveKit if it is down (then repaired by the periodic check).
 
 ## Follow-ups (not blocking)
+- Audio-only listening for bots: publisher-side subscription permissions in the people's clients (old clients wouldn't enforce) or an audio relay. Architecture decision for the user.
 - Required status checks on `main` (repository setting, the user's call).
 - ESLint (separate PR).
 - Deterministic concurrency tests (paused lookups) for token rotation and owner deletion (Faz 1 review P2).

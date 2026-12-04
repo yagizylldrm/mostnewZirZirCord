@@ -71,13 +71,24 @@ export async function createVoiceToken(opts: {
 }
 
 /** Applies a bot's current rights to a room it may be in (best effort: it may not be there). */
-export async function setBotPermission(room: string, botId: string, rights: BotVoiceRights, micAllowed: boolean) {
-  await roomService.updateParticipant(room, botId, { permission: botPermission(rights, micAllowed) }).catch(() => {});
+export async function setBotPermission(room: string, botId: string, rights: BotVoiceRights, micAllowed: boolean, strict = false) {
+  await roomService.updateParticipant(room, botId, { permission: botPermission(rights, micAllowed) }).catch((err) => {
+    if (strict && !isNotFound(err)) throw err;
+  });
 }
 
 /** Best-effort helpers: LiveKit being briefly unavailable must not break moderation. */
-export async function kickFromRoom(room: string, userId: string) {
-  await roomService.removeParticipant(room, userId).catch(() => {});
+export async function kickFromRoom(room: string, userId: string, strict = false) {
+  await roomService.removeParticipant(room, userId).catch((err) => {
+    // strict (bot enforcement): "not in the room" is success, anything else must be retried.
+    if (strict && !isNotFound(err)) throw err;
+  });
+}
+
+/** LiveKit's answer for a participant or room that doesn't exist. */
+function isNotFound(err: unknown) {
+  const e = err as { status?: number; code?: string; message?: string } | null;
+  return e?.status === 404 || e?.code === 'not_found' || /not.?found|does not exist/i.test(e?.message ?? '');
 }
 
 /** Removes a user from every voice room of a session. */

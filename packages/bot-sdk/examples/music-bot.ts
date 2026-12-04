@@ -1,20 +1,21 @@
 /**
- * Music bot: plays audio files from a folder into a voice channel.
+ * Music bot: plays audio files from one folder into a voice channel, per session.
  *
  *   BOT_TOKEN=zzb_… API_URL=http://localhost:4000 MUSIC_DIR=./music npx tsx packages/bot-sdk/examples/music-bot.ts
  *
- * Commands (in any text channel the bot can read):
- *   !join <voice channel name>   join that voice channel
+ * Commands (in a text channel of the session):
+ *   !join <voice channel name>   join that voice channel of this session
  *   !play <file>                 queue a file from MUSIC_DIR (any format ffmpeg reads)
  *   !skip / !stop / !queue       skip the current song / stop and clear / show the queue
  *   !leave                       leave voice
  *
  * Needs ffmpeg on PATH and the scopes messages.read, messages.write, voice.connect, voice.speak.
  * The bot can only join voice while a person is in the session, and is removed when its access
- * is revoked.
+ * is revoked. Each session has its own player and queue; commands only affect their session.
  */
-import { spawn } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { ZirZirBot, type MessageDTO } from '../src';
 import { VoiceConnection, dispose } from '../src/voice';
@@ -26,100 +27,148 @@ if (!token) throw new Error('Set BOT_TOKEN');
 
 const RATE = 48_000;
 const CHANNELS = 2;
+const MAX_QUEUE = 50;
+
+interface SessionPlayer {
+  voice: VoiceConnection;
+  player: Awaited<ReturnType<VoiceConnection['createPlayer']>>;
+  queue: string[];
+  playing: string | null;
+  decoder: ChildProcess | null;
+}
 
 const bot = new ZirZirBot({ token, apiUrl });
-let voice: VoiceConnection | null = null;
-let player: Awaited<ReturnType<VoiceConnection['createPlayer']>> | null = null;
-const queue: string[] = [];
-let playing: string | null = null;
+const players = new Map<string, SessionPlayer>();
 
-/** Only plain file names inside MUSIC_DIR (no paths, no "..", no URLs). */
+/**
+ * A song name → a regular file directly inside MUSIC_DIR. Plain names only (no paths), no
+ * symlinks, and the real path must still be inside the folder.
+ */
 async function resolveSong(name: string) {
-  const base = path.basename(name.trim());
-  if (!base || base !== name.trim()) return null;
-  const files = await readdir(musicDir).catch(() => [] as string[]);
-  return files.includes(base) ? path.join(musicDir, base) : null;
+  const base = name.trim();
+  if (!base || base !== path.basename(base) || base.startsWith('.')) return null;
+  const candidate = path.join(musicDir, base);
+  try {
+    const st = await lstat(candidate);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    const real = await realpath(candidate);
+    const root = await realpath(musicDir);
+    return path.dirname(real) === root ? real : null;
+  } catch {
+    return null;
+  }
 }
 
-/** Decodes a file to 16-bit PCM, 48 kHz stereo, with ffmpeg. */
-function decode(file: string): Promise<Int16Array> {
-  return new Promise((resolve, reject) => {
-    const ff = spawn('ffmpeg', ['-v', 'error', '-i', file, '-f', 's16le', '-ac', String(CHANNELS), '-ar', String(RATE), 'pipe:1'], { stdio: ['ignore', 'pipe', 'inherit'] });
-    const chunks: Buffer[] = [];
-    ff.stdout.on('data', (c: Buffer) => chunks.push(c));
-    ff.on('error', reject);
-    ff.on('close', (code) => {
-      if (code !== 0) return reject(new Error(`ffmpeg exited with ${code}`));
-      const buf = Buffer.concat(chunks);
-      resolve(new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2)));
-    });
-  });
+/**
+ * Streams a file through ffmpeg as 16-bit PCM. The file is read here and piped in, and ffmpeg
+ * may only use pipes: a playlist or concat file can't make it open anything else.
+ */
+async function* decode(file: string, sp: SessionPlayer): AsyncGenerator<Int16Array> {
+  const ff = spawn(
+    'ffmpeg',
+    ['-v', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-f', 's16le', '-ac', String(CHANNELS), '-ar', String(RATE), 'pipe:1'],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  sp.decoder = ff;
+  const input = createReadStream(file);
+  input.pipe(ff.stdin!).on('error', () => {});
+  input.on('error', () => ff.kill('SIGKILL'));
+  let odd: Buffer | null = null;
+  try {
+    for await (const chunk of ff.stdout! as AsyncIterable<Buffer>) {
+      const buf: Buffer = odd ? Buffer.concat([odd, chunk]) : chunk;
+      const even = buf.length - (buf.length % 2);
+      odd = even < buf.length ? buf.subarray(even) : null;
+      const copy = Buffer.from(buf.subarray(0, even)); // aligned copy of this chunk only
+      yield new Int16Array(copy.buffer, copy.byteOffset, even / 2);
+    }
+  } finally {
+    input.destroy();
+    ff.kill('SIGKILL');
+    if (sp.decoder === ff) sp.decoder = null;
+  }
 }
 
-async function playNext(say: (text: string) => Promise<unknown>) {
-  if (playing || !player) return;
-  const next = queue.shift();
+function stopDecoding(sp: SessionPlayer) {
+  sp.decoder?.kill('SIGKILL');
+  sp.decoder = null;
+  sp.player.stop();
+}
+
+async function playNext(sessionId: string, say: (text: string) => Promise<unknown>) {
+  const sp = players.get(sessionId);
+  if (!sp || sp.playing) return;
+  const next = sp.queue.shift();
   if (!next) return;
-  playing = next;
+  sp.playing = next;
   try {
     await say(`▶️ ${path.basename(next)}`);
-    await player.play(await decode(next));
+    await sp.player.play(decode(next, sp));
   } catch (err) {
     await say(`Couldn't play ${path.basename(next)}: ${(err as Error).message}`);
   } finally {
-    playing = null;
+    sp.playing = null;
   }
-  await playNext(say);
+  if (players.get(sessionId) === sp) await playNext(sessionId, say);
 }
 
-async function leaveVoice() {
-  queue.length = 0;
-  player?.stop();
-  await player?.close().catch(() => {});
-  await voice?.leave().catch(() => {});
-  player = null;
-  voice = null;
+async function leaveVoice(sessionId: string) {
+  const sp = players.get(sessionId);
+  if (!sp) return;
+  players.delete(sessionId);
+  sp.queue.length = 0;
+  stopDecoding(sp);
+  await sp.player.close().catch(() => {});
+  await sp.voice.leave().catch(() => {});
 }
 
 async function onCommand(m: MessageDTO) {
+  const session = bot.sessionOf(m.channelId);
+  if (!session) return; // a channel the bot doesn't know: ignore
+  const sessionId = session.sessionId;
   const [cmd, ...rest] = m.content.trim().split(/\s+/);
   const arg = rest.join(' ');
   const say = (text: string) => bot.send(m.channelId, text);
+  const sp = players.get(sessionId);
   switch (cmd) {
     case '!join': {
-      const session = bot.sessionOf(m.channelId);
-      const target = session?.channels.find((c) => c.type === 'VOICE' && c.name.toLowerCase() === arg.toLowerCase());
-      if (!target) return say(`No voice channel called "${arg}" that I can see.`);
-      await leaveVoice();
-      voice = await VoiceConnection.join(bot, target.id);
+      const target = session.channels.find((c) => c.type === 'VOICE' && c.name.toLowerCase() === arg.toLowerCase());
+      if (!target) return say(`No voice channel called "${arg}" here.`);
+      await leaveVoice(sessionId);
+      const voice = await VoiceConnection.join(bot, target.id);
+      const player = await voice.createPlayer(RATE, CHANNELS);
+      const entry: SessionPlayer = { voice, player, queue: [], playing: null, decoder: null };
+      players.set(sessionId, entry);
       voice.on('disconnected', ({ reason }) => {
-        if (voice) void say(`Left voice (${reason}).`);
-        player = null;
-        voice = null;
-        queue.length = 0;
+        if (players.get(sessionId) !== entry) return;
+        players.delete(sessionId);
+        stopDecoding(entry);
+        void say(`Left voice (${reason}).`).catch(() => {});
       });
-      player = await voice.createPlayer(RATE, CHANNELS);
       return say(`Joined ${target.name}.`);
     }
     case '!play': {
-      if (!player) return say('Use !join <voice channel> first.');
+      if (!sp) return say('Use !join <voice channel> first.');
       const file = await resolveSong(arg);
       if (!file) return say(`No such file in the music folder: ${arg}`);
-      queue.push(file);
-      if (playing) return say(`Queued ${path.basename(file)} (#${queue.length}).`);
-      return playNext(say);
+      if (sp.queue.length >= MAX_QUEUE) return say('The queue is full.');
+      sp.queue.push(file);
+      if (sp.playing) return say(`Queued ${path.basename(file)} (#${sp.queue.length}).`);
+      return playNext(sessionId, say);
     }
     case '!skip':
-      player?.stop();
+      if (sp) stopDecoding(sp);
       return;
     case '!stop':
-      queue.length = 0;
-      player?.stop();
+      if (!sp) return;
+      sp.queue.length = 0;
+      stopDecoding(sp);
       return say('Stopped.');
     case '!queue':
-      return say(queue.length ? queue.map((f, i) => `${i + 1}. ${path.basename(f)}`).join('\n') : 'The queue is empty.');
+      if (!sp) return;
+      return say(sp.queue.length ? sp.queue.map((f, i) => `${i + 1}. ${path.basename(f)}`).join('\n') : 'The queue is empty.');
     case '!leave':
-      await leaveVoice();
+      await leaveVoice(sessionId);
       return say('Bye!');
   }
 }
@@ -128,12 +177,13 @@ bot.on('messageCreate', (m) => {
   if (!bot.user || m.authorId === bot.user.id || !m.content.startsWith('!')) return;
   onCommand(m).catch((err) => console.error('command failed:', err));
 });
+bot.on('sessionRemove', ({ sessionId }) => void leaveVoice(sessionId));
 bot.on('ready', ({ user }) => console.log(`Music bot ready as ${user.displayName}; files from ${musicDir}`));
 bot.on('error', ({ error, fatal }) => console.error(fatal ? 'stopped:' : 'error:', error.message));
 
 await bot.connect();
 process.on('SIGINT', async () => {
-  await leaveVoice();
+  await Promise.all([...players.keys()].map(leaveVoice));
   bot.destroy();
   await dispose();
   process.exit(0);

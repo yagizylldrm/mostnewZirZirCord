@@ -49,7 +49,10 @@ export async function applyServerMute(app: App, sessionId: string, userId: strin
   // away; LiveKit enforcement for anyone already in a voice room follows and can't delay it.
   app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   // Bots keep their own (narrower) permission set: recompute it instead of the people's one.
-  if (m.user.isBot) return syncBotVoice(sessionId, userId);
+  if (m.user.isBot) {
+    await syncBotVoice(sessionId, userId).catch((err) => console.error('[bots] voice mute sync failed (the periodic sync retries)', err));
+    return;
+  }
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE' }, select: { id: true } });
   await Promise.all(voice.map((c) => setMicAllowed(roomName(sessionId, c.id), userId, !muted)));
 }

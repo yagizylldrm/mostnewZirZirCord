@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Room } from '@livekit/rtc-node';
 import type { FastifyInstance } from 'fastify';
 import { AccessToken } from 'livekit-server-sdk';
 import { ZirZirBot } from '../../../packages/bot-sdk/src';
 import { VoiceConnection, dispose } from '../../../packages/bot-sdk/src/voice';
 import { env } from '../src/env';
 import { prisma } from '../src/lib/db';
-import { kickBotsFromSessionVoice } from '../src/bots/voice';
+import { kickBotsFromSessionVoice, reconcileBotParticipant } from '../src/bots/voice';
 import { roomName, roomService } from '../src/voice/livekit';
 import { Client, startServer, validName } from './helpers';
 
@@ -19,6 +20,7 @@ let base: string;
 const clients: Client[] = [];
 const bots: ZirZirBot[] = [];
 const voices: VoiceConnection[] = [];
+const rawRooms: Room[] = [];
 beforeAll(async () => {
   ({ app, base } = await startServer());
   env.BOTS_ENABLED = true;
@@ -26,6 +28,7 @@ beforeAll(async () => {
 afterAll(async () => {
   env.BOTS_ENABLED = false;
   await Promise.all(voices.map((v) => v.leave().catch(() => {})));
+  await Promise.all(rawRooms.map((r) => r.disconnect().catch(() => {})));
   bots.forEach((b) => b.destroy());
   clients.forEach((c) => c.close());
   await dispose();
@@ -148,6 +151,103 @@ describe('voice bots', () => {
     // Unsigned webhooks are refused.
     const bad = await fetch(`${base}/webhooks/livekit`, { method: 'POST', headers: { 'content-type': 'application/webhook+json', authorization: 'nope' }, body });
     expect(bad.status).toBe(401);
+    await owner.exit(s.id);
+  });
+
+  /** Connects with a voice token the bot fetched earlier (as a client holding it could). */
+  async function connectRaw(url: string, token: string) {
+    const r = new Room();
+    rawRooms.push(r);
+    await r.connect(url, token, { autoSubscribe: false, dynacast: false });
+    return r;
+  }
+
+  /** What LiveKit's participant_joined webhook would carry, signed with the dev keys. */
+  async function sendJoinedWebhook(room: string, identity: string) {
+    const p = await roomService.getParticipant(room, identity);
+    const body = JSON.stringify({ event: 'participant_joined', room: { name: room }, participant: { identity, metadata: p.metadata, permission: p.permission }, id: randomUUID(), createdAt: Math.floor(Date.now() / 1000) });
+    const at = new AccessToken(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+    at.sha256 = createHash('sha256').update(body).digest('base64');
+    return fetch(`${base}/webhooks/livekit`, { method: 'POST', headers: { 'content-type': 'application/webhook+json', authorization: await at.toJwt() }, body });
+  }
+
+  it('a voice token from before a token rotation is refused on join', async () => {
+    const { owner, s, voice, bot, botId } = await setup('VbGen', ['voice.connect']);
+    const t = await bot.rest.request<{ url: string; token: string }>('POST', `/channels/${voice.id}/voice-token`);
+    await owner.req('POST', `/me/bots/${botId}/token`);
+    const room = roomName(s.id, voice.id);
+    await connectRaw(t.url, t.token); // the old credential still opens LiveKit…
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    expect((await sendJoinedWebhook(room, botId)).status).toBe(200); // …but the join check removes it
+    expect(await until(async () => !(await participants(room)).includes(botId))).toBe(true);
+    await owner.exit(s.id);
+  });
+
+  it('a voice token for a deleted channel is refused on join', async () => {
+    const { owner, s, voice, bot, botId } = await setup('VbGoneCh', ['voice.connect']);
+    const t = await bot.rest.request<{ url: string; token: string }>('POST', `/channels/${voice.id}/voice-token`);
+    await owner.req('DELETE', `/channels/${voice.id}`);
+    const room = roomName(s.id, voice.id);
+    await connectRaw(t.url, t.token);
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    await sendJoinedWebhook(room, botId);
+    expect(await until(async () => !(await participants(room)).includes(botId))).toBe(true);
+    await owner.exit(s.id);
+  });
+
+  it('the periodic check repairs a removal that never reached LiveKit', async () => {
+    const { owner, s, voice, bot, botId } = await setup('VbRepair', ['voice.connect', 'voice.listen']);
+    await joinVoice(bot, voice.id);
+    const room = roomName(s.id, voice.id);
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    // The revocation is in the database, but LiveKit was never told (as if it had been down).
+    await prisma.sessionBot.update({ where: { sessionId_botId: { sessionId: s.id, botId } }, data: { grantedScopes: ['voice.connect'] } });
+    // What voice/sync.ts does for each bot participant it lists:
+    for (const p of await roomService.listParticipants(room)) if (p.identity === botId) await reconcileBotParticipant(s.id, voice.id, p);
+    expect((await roomService.getParticipant(room, botId)).permission?.canSubscribe).toBe(false);
+    await owner.exit(s.id);
+  });
+
+  it('an older access read never overwrites a newer revocation', async () => {
+    const { owner, s, voice, bot, botId } = await setup('VbRace', ['voice.connect', 'voice.listen']);
+    await joinVoice(bot, voice.id);
+    const room = roomName(s.id, voice.id);
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    const info = await roomService.getParticipant(room, botId);
+    // Hold the join check's first access read, revoke meanwhile, then let it go.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = prisma.sessionBot.findUnique.bind(prisma.sessionBot);
+    const spy = vi.spyOn(prisma.sessionBot, 'findUnique').mockImplementationOnce((async (args: any) => {
+      await gate;
+      return real(args);
+    }) as any);
+    try {
+      const check = reconcileBotParticipant(s.id, voice.id, info);
+      await new Promise((r) => setTimeout(r, 150)); // the check is now holding its (old) read
+      expect(spy).toHaveBeenCalledTimes(1);
+      const revoke = owner.req('POST', `/sessions/${s.id}/bots/${botId}/grant`, { scopes: ['voice.connect'] });
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await Promise.all([check, revoke]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await until(async () => (await roomService.getParticipant(room, botId)).permission?.canSubscribe === false)).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await roomService.getParticipant(room, botId)).permission?.canSubscribe).toBe(false);
+    await owner.exit(s.id);
+  });
+
+  it("people's voice tokens keep the general rate limit", async () => {
+    const owner = await (await new Client(base).register('VbPeople')).connect();
+    clients.push(owner);
+    const s = (await owner.req('POST', '/sessions', { name: 'PeopleVoice' })).body.session;
+    await owner.enter(s.id);
+    const v = (await owner.req('POST', `/sessions/${s.id}/channels`, { type: 'VOICE', name: 'Talk' })).body.channel;
+    let last = 0;
+    for (let i = 0; i < 25; i++) last = (await owner.req('POST', `/channels/${v.id}/voice-token`)).status;
+    expect(last).toBe(200);
     await owner.exit(s.id);
   });
 

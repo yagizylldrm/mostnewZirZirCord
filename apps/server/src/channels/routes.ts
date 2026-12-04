@@ -11,7 +11,7 @@ import { findMemberActor, requireChannelAccess, requireMember } from '../session
 import { rooms } from '../sessions/hub';
 import { refreshBotAccess, refreshSessionBots } from '../bots/gateway';
 import { requireBotScope } from '../bots/access';
-import { botVoiceRights, noteBotVoiceToken } from '../bots/voice';
+import { botVoiceRights, currentTokenId, noteBotVoiceToken } from '../bots/voice';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
 import { syncRoomSoon } from '../voice/sync';
@@ -116,7 +116,7 @@ export async function channelRoutes(app: FastifyInstance) {
 
   // ------------------------------------------------------------------ voice
 
-  app.post('/channels/:id/voice-token', { ...auth, config: { bot: true, rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req): Promise<VoiceTokenResponse> => {
+  app.post('/channels/:id/voice-token', { ...auth, config: { bot: true, rateLimit: { max: (req: { headers: { authorization?: string } }) => (req.headers.authorization?.startsWith('Bot ') ? 20 : 300), timeWindow: '1 minute' } } }, async (req): Promise<VoiceTokenResponse> => {
     const { id } = cid.parse(req.params);
     const { channel, session } = await requireChannelAccess(id, req.auth.userId);
     if (channel.type !== 'VOICE') throw badRequest('Not a voice channel');
@@ -144,7 +144,8 @@ export async function channelRoutes(app: FastifyInstance) {
       room,
       userId: user.id,
       name: member.nickname || user.displayName,
-      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl, ...(isBot ? { bot: true } : {}) },
+      // Bots: `gen` ties the voice credential to the API token it was issued for (rotation ends it).
+      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl, ...(isBot ? { bot: true, gen: await currentTokenId(req.auth.userId) } : {}) },
       micAllowed: !member.serverMuted,
       ...(botRights ? { bot: botRights.rights } : {}),
     });

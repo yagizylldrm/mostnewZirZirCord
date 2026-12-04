@@ -1,7 +1,8 @@
 import { prisma } from '../lib/db';
 import { hasPeoplePresent, isInVoiceChannel } from '../sessions/hub';
-import { kickFromRoom, roomName, setBotPermission } from '../voice/livekit';
-import { botSessionAccess } from './gateway';
+import type { ParticipantInfo } from 'livekit-server-sdk';
+import { botPermission, kickFromRoom, roomName, setBotPermission } from '../voice/livekit';
+import { botSessionAccess, serialised } from './gateway';
 
 /**
  * (session, bot) pairs that got a voice token since this process started. With the voice
@@ -32,12 +33,35 @@ export async function botVoiceRights(sessionId: string, botId: string, channelId
   };
 }
 
+/** The id of the bot's current API token: voice credentials carry it and die with it. */
+export async function currentTokenId(botId: string) {
+  return (await prisma.botToken.findUnique({ where: { botId }, select: { id: true } }))?.id ?? null;
+}
+
+/** The token generation a LiveKit participant joined with (from its metadata). */
+function generationOf(metadata: string | undefined): string | null {
+  try {
+    const m = JSON.parse(metadata || '{}') as { gen?: unknown };
+    return typeof m.gen === 'string' ? m.gen : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Makes LiveKit match a bot's current access in a session: removed from rooms it may no longer
- * be in, permissions updated (listen/speak/server mute) where it may stay. Best effort per room.
+ * be in, permissions updated (listen/speak/server mute) where it may stay. Queued with the bot's
+ * other access changes, so an older read can never be applied after a newer one.
  */
-export async function syncBotVoice(sessionId: string, botId: string, onlyChannelId?: string) {
+export function syncBotVoice(sessionId: string, botId: string, onlyChannelId?: string) {
+  return serialised(botId, () => syncBotVoiceNow(sessionId, botId, onlyChannelId));
+}
+
+/** Same, for callers already in the bot's queue. Throws if LiveKit can't be told. */
+export async function syncBotVoiceNow(sessionId: string, botId: string, onlyChannelId?: string) {
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE', ...(onlyChannelId ? { id: onlyChannelId } : {}) }, select: { id: true } });
+  // A room whose channel (or session) is gone: nobody may be in it.
+  if (onlyChannelId && !voice.length) return kickFromRoom(roomName(sessionId, onlyChannelId), botId, true);
   const tokenIssued = issued.has(`${sessionId}:${botId}`);
   const candidates: string[] = [];
   for (const c of voice) if (onlyChannelId || tokenIssued || (await isInVoiceChannel(c.id, botId))) candidates.push(c.id);
@@ -46,14 +70,42 @@ export async function syncBotVoice(sessionId: string, botId: string, onlyChannel
   await Promise.all(
     candidates.map((cid) => {
       const room = roomName(sessionId, cid);
-      if (!now || !now.visible.has(cid)) return kickFromRoom(room, botId);
-      return setBotPermission(room, botId, now.rights, now.micAllowed);
+      if (!now || !now.visible.has(cid)) return kickFromRoom(room, botId, true);
+      return setBotPermission(room, botId, now.rights, now.micAllowed, true);
     }),
   );
+}
+
+/**
+ * Checks one bot participant LiveKit reports (webhook or the periodic sync) against current
+ * access: wrong token generation, no access, or a channel/session that's gone → removed;
+ * a permission that differs from what it should have → corrected. Queued per bot.
+ */
+export function reconcileBotParticipant(sessionId: string, channelId: string, p: Pick<ParticipantInfo, 'identity' | 'metadata' | 'permission'>) {
+  const botId = p.identity;
+  return serialised(botId, async () => {
+    const room = roomName(sessionId, channelId);
+    const [exists, gen] = await Promise.all([
+      prisma.channel.findFirst({ where: { id: channelId, sessionId, type: 'VOICE' }, select: { id: true } }),
+      currentTokenId(botId),
+    ]);
+    if (!exists || !gen || generationOf(p.metadata) !== gen) return kickFromRoom(room, botId, true);
+    const now = await botVoiceRights(sessionId, botId, channelId);
+    if (!now) return kickFromRoom(room, botId, true);
+    const want = botPermission(now.rights, now.micAllowed);
+    const have = p.permission;
+    const same =
+      !!have &&
+      have.canSubscribe === want.canSubscribe &&
+      have.canPublish === want.canPublish &&
+      have.canPublishData === false &&
+      [...(have.canPublishSources ?? [])].sort().join() === [...want.canPublishSources].sort().join();
+    if (!same) await setBotPermission(room, botId, now.rights, now.micAllowed, true);
+  });
 }
 
 /** Bots leave every voice room of a session (it went to sleep, or no person is left). */
 export async function kickBotsFromSessionVoice(sessionId: string) {
   const bots = await prisma.sessionBot.findMany({ where: { sessionId }, select: { botId: true } });
-  await Promise.all(bots.map((b) => syncBotVoice(sessionId, b.botId)));
+  await Promise.all(bots.map((b) => syncBotVoice(sessionId, b.botId).catch((err) => console.error('[bots] voice kick failed (the periodic sync retries)', err))));
 }

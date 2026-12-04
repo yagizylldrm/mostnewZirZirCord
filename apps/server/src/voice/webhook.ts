@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { TrackSource } from 'livekit-server-sdk';
 import { parseRoomName, webhookReceiver } from './livekit';
 import { prisma } from '../lib/db';
-import { syncBotVoice } from '../bots/voice';
+import { reconcileBotParticipant } from '../bots/voice';
 
 /** LiveKit tells us who joins/leaves voice rooms → we broadcast voice occupancy. */
 export async function voiceWebhookRoutes(app: FastifyInstance) {
@@ -25,8 +25,8 @@ export async function voiceWebhookRoutes(app: FastifyInstance) {
           await app.hub.setVoiceParticipant(sessionId, channelId, identity, true);
           // Bots: re-check access now that they're connected (a token can outlive a revocation
           // by up to its 2-minute lifetime). Removed at once if they may no longer be here.
-          if (event.participant?.metadata?.includes('"bot":true') || (await prisma.bot.findUnique({ where: { userId: identity }, select: { userId: true } }).catch(() => null))) {
-            await syncBotVoice(sessionId, identity, channelId);
+          if (event.participant && (await prisma.bot.findUnique({ where: { userId: identity }, select: { userId: true } }))) {
+            await reconcileBotParticipant(sessionId, channelId, event.participant);
           }
         }
         break;

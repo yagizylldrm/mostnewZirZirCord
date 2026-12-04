@@ -104,24 +104,43 @@ export class VoiceConnection extends EventEmitter<VoiceEvents> {
     opts.source = TrackSource.SOURCE_MICROPHONE;
     const pub = await lp.publishTrack(track, opts);
     const frameSamples = sampleRate / 100; // 10 ms
-    let stopped = false;
+    const frameLen = frameSamples * channels;
+    let generation = 0;
     return {
-      /** Sends interleaved 16-bit PCM and resolves when it has been queued (stop() interrupts). */
-      play: async (pcm: Int16Array) => {
-        stopped = false;
-        for (let i = 0; i + frameSamples * channels <= pcm.length && !stopped && !this.left; i += frameSamples * channels) {
-          await source.captureFrame(new AudioFrame(pcm.subarray(i, i + frameSamples * channels), sampleRate, channels, frameSamples));
+      /**
+       * Sends interleaved 16-bit PCM: one buffer, or a stream of chunks of any size (decoded
+       * on the fly, so long tracks never sit in memory). Resolves when it has played out or
+       * stop() was called.
+       */
+      play: async (pcm: Int16Array | AsyncIterable<Int16Array>) => {
+        const mine = ++generation;
+        const live = () => mine === generation && !this.left;
+        const chunks: AsyncIterable<Int16Array> =
+          pcm instanceof Int16Array
+            ? (async function* () {
+                yield pcm;
+              })()
+            : pcm;
+        let carry = new Int16Array(0);
+        for await (const chunk of chunks) {
+          if (!live()) break;
+          const data = carry.length ? concat(carry, chunk) : chunk;
+          let i = 0;
+          for (; i + frameLen <= data.length && live(); i += frameLen) {
+            await source.captureFrame(new AudioFrame(data.slice(i, i + frameLen), sampleRate, channels, frameSamples));
+          }
+          carry = data.slice(i);
         }
-        if (!stopped && !this.left) await source.waitForPlayout();
+        if (live()) await source.waitForPlayout();
       },
       /** Stops what is playing now. */
       stop: () => {
-        stopped = true;
+        generation++;
         source.clearQueue();
       },
       /** Unpublishes the track. */
       close: async () => {
-        stopped = true;
+        generation++;
         if (pub.sid) await lp.unpublishTrack(pub.sid).catch(() => {});
         await source.close();
       },
@@ -139,4 +158,11 @@ export class VoiceConnection extends EventEmitter<VoiceEvents> {
     this.left = true;
     this.emit('disconnected', { reason });
   }
+}
+
+function concat(a: Int16Array, b: Int16Array) {
+  const out = new Int16Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }

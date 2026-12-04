@@ -2,7 +2,7 @@ import type { BotScope, BotSessionAccess } from '@zirzircord/shared';
 import { prisma } from '../lib/db';
 import { toChannelDTO } from '../lib/serializers';
 import type { IO } from '../sessions/hub';
-import { syncBotVoice } from './voice';
+import { syncBotVoiceNow } from './voice';
 
 /**
  * Bot gateway rooms. Bot sockets never join the people's rooms (`s:`, `c:`, `u:`), so every
@@ -72,8 +72,9 @@ export function refreshBotAccess(io: IO, sessionId: string, botId: string) {
       console.error('[bots] access refresh failed, disconnecting the bot', err);
       io.in(botRooms.bot(botId)).disconnectSockets(true);
     }
-    // Voice follows too (whether or not the bot has a gateway connection).
-    await syncBotVoice(sessionId, botId).catch((err) => console.error('[bots] voice sync failed', err));
+    // Voice follows too (whether or not the bot has a gateway connection). If LiveKit can't be
+    // told now, the periodic voice sync re-checks every bot participant (voice/sync.ts).
+    await syncBotVoiceNow(sessionId, botId).catch((err) => console.error('[bots] voice sync failed (the periodic sync retries)', err));
   });
 }
 
