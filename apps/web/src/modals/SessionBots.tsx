@@ -47,7 +47,7 @@ function SessionBotRow({ sessionId, entry, onChange }: { sessionId: string; entr
             <span className="truncate">{entry.bot.displayName}</span>
             <BotBadge />
           </div>
-          <div className="text-xs text-muted">{pending ? 'Waiting for approval' : entry.installed ? 'Installed with an invite' : 'Approved'}</div>
+          <div className="text-xs text-muted">{pending ? 'Waiting for approval' : entry.installed === true ? 'Installed with an invite' : 'Approved'}</div>
         </div>
       </div>
       <div className="text-xs font-bold text-muted">{pending ? 'GRANT (it asked for these)' : 'MAY DO HERE'}</div>
@@ -120,10 +120,22 @@ function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => vo
 /** Its nickname here and which of its commands are on. */
 function BotAdmin({ sessionId, entry, onChange }: { sessionId: string; entry: SessionBotDTO; onChange: () => void }) {
   const [nickname, setNickname] = useState(entry.nickname ?? '');
-  const off = new Set(entry.disabledCommands);
-  const toggle = (name: string) => {
-    const next = off.has(name) ? [...off].filter((n) => n !== name) : [...off, name];
-    void zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { disabledCommands: next })).then((r) => r !== undefined && onChange());
+  // Older servers don't send these: treat as none.
+  const commands = entry.commands ?? [];
+  // Local, authoritative while saving: quick toggles build on each other, one save at a time.
+  const [off, setOff] = useState(() => new Set(entry.disabledCommands ?? []));
+  const [saving, setSaving] = useState(false);
+  const toggle = async (name: string) => {
+    if (saving) return;
+    const next = new Set(off);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setOff(next);
+    setSaving(true);
+    const r = await zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { disabledCommands: [...next] }));
+    setSaving(false);
+    if (r === undefined) setOff(off); // failed: back to what the server has
+    else onChange();
   };
   return (
     <div className="space-y-2">
@@ -139,13 +151,13 @@ function BotAdmin({ sessionId, entry, onChange }: { sessionId: string; entry: Se
           Save
         </Button>
       </div>
-      {entry.commands.length > 0 && (
+      {commands.length > 0 && (
         <div>
           <div className="mb-1 text-xs font-bold text-muted">COMMANDS</div>
           <div className="flex flex-wrap gap-1.5">
-            {entry.commands.map((c) => (
+            {commands.map((c) => (
               <label key={c.name} className="flex items-center gap-1.5 rounded bg-field px-2 py-1 text-xs" title={c.description}>
-                <input type="checkbox" checked={!off.has(c.name)} onChange={() => toggle(c.name)} className="accent-brand" />/{c.name}
+                <input type="checkbox" checked={!off.has(c.name)} disabled={saving} onChange={() => void toggle(c.name)} className="accent-brand" />/{c.name}
               </label>
             ))}
           </div>

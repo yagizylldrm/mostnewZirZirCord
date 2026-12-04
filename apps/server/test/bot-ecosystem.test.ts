@@ -88,6 +88,40 @@ describe('bot invites and installs', () => {
   });
 });
 
+describe('installed bots: enforcement', () => {
+  it('stay when their owner leaves, and lose access live on scope revoke and on a bot ban', async () => {
+    const { dev, mgr, s, text, bot, botId } = await setup('InstLive');
+    await dev.req('POST', '/sessions/join', { code: s.code }); // the owner was a member…
+    const code = (await dev.req('POST', `/me/bots/${botId}/invites`)).body.code;
+    await mgr.req('POST', `/sessions/${s.id}/bots/install`, { code, scopes: ['messages.read'] });
+    await bot.connect();
+    expect(await dev.req('DELETE', `/me/sessions/${s.id}`).then((r) => r.status)).toBe(200); // …and leaves
+    expect(await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: s.id, botId } } })).not.toBeNull();
+    const got = new Promise((res) => bot.once('messageCreate', res));
+    await mgr.req('POST', `/channels/${text.id}/messages`, { content: 'still here' });
+    await got;
+
+    const narrowed = new Promise<any>((res) => bot.once('sessionUpdate', res));
+    await mgr.req('POST', `/sessions/${s.id}/bots/${botId}/grant`, { scopes: [] });
+    expect((await narrowed).scopes).toEqual([]);
+
+    const removed = new Promise((res) => bot.once('sessionRemove', res));
+    expect((await mgr.req('POST', `/sessions/${s.id}/bans`, { userId: botId })).status).toBe(200);
+    await removed;
+    expect(await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: s.id, botId } } })).toBeNull();
+    await mgr.exit(s.id);
+  });
+
+  it('an install checks the bot\'s current scopes, not the ones seen at lookup', async () => {
+    const { dev, mgr, s, botId } = await setup('InstNarrow');
+    const code = (await dev.req('POST', `/me/bots/${botId}/invites`)).body.code;
+    expect((await mgr.req('POST', '/bot-invites/lookup', { code })).body.scopes).toContain('messages.write');
+    await dev.req('PATCH', `/me/bots/${botId}`, { scopes: ['messages.read'] });
+    expect((await mgr.req('POST', `/sessions/${s.id}/bots/install`, { code, scopes: ['messages.write'] })).body.error).toBe('scope_not_requested');
+    await mgr.exit(s.id);
+  });
+});
+
 describe('session admin of bots', () => {
   it('managers turn commands off and set a nickname', async () => {
     const { dev, mgr, s, text, bot, botId } = await setup('Admin');

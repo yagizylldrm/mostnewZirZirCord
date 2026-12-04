@@ -22,7 +22,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 2 Gateway, REST, SDK | merged | `feat/bots-gateway` / #28 | `2f2bbb2` |
 | 3 Voice bots | merged | `feat/bots-voice` / #29 | `deadd9a` |
 | 4 Slash commands | merged | `feat/bots-commands` / #30 | `f489900` |
-| 5 Webhooks | in progress | `feat/bots-webhooks` | |
+| 5 Webhooks | merged | `feat/bots-webhooks` / #31 | `e4096c6` |
 | 6 Bot ecosystem | in progress | `feat/bots-ecosystem` | |
 
 ## Phase notes
@@ -184,20 +184,22 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 
 - Review (Codex): round 1 — P1 ephemeral answers to callers who lost access, command lines published while discovery loads, silent bot switch; P2 concurrent list replacement, mentions for user options, ephemeral id collisions, dropped surplus args, missing answer-rule tests. Round 2 — P1 attachments publishing commands, timed-out bots answering privately; P2 stale session cache, double runs/draft loss, ephemeral answers lost on reload. Verifications — P1 private answers surviving account switch; P2 ordering, older-history cursor, auth-loss cleanup. All fixed; final verification of `3560977`: MERGE-OK.
 
-### 5 Webhooks (in progress)
+### 5 Webhooks (#31, merged `e4096c6`)
 - Migration `20261207120000_webhooks` (additive): `User.isWebhook`, `Webhook` (URL secret hash, encrypted signing secret).
 - Permission `session.manageWebhooks` (owner, mods, custom roles). Web: channel settings → Webhooks (create, URL/secret shown once, rotate URL, add/remove signing secret, delete); WEBHOOK tag.
 - `POST /hooks/:id/:secret` (JSON `content`) and `/hooks/:id/:secret/github` (HMAC `X-Hub-Signature-256` with the separate signing secret, raw body). Open routes (no client header), 404 for wrong id/secret, per-IP guessing limit, 30/min per webhook, normal spam/ban/timeout rules, never `@everyone`, GitHub text never mentions.
 - Secrets: URL secret sha256 only; signing secret AES-256-GCM (HKDF from `JWT_SECRET`); request logs mask `/hooks/<id>/[secret]`; audit rows for create/rotate/remove/delete.
 - Cleanup: deleting a webhook, its channel or its session deletes its account.
-- Tests: `webhooks.test.ts`; server 183/183.
+- Tests: `webhooks.test.ts`; server 185/185 at merge.
+- Review (Codex): round 1 — P1 management without channel access, encoded ids bypassing log masking, kick doing nothing; P2 split rate-limit buckets, unbounded GitHub text, cleanup/creation race, webhook roles, webhook-only managers without UI; P3 user:deleted. Round 2 — P2 session cleanup lock order, length after mention neutralisation. All fixed; verification of `59d45ca`: MERGE-OK.
 
 ### 6 Bot ecosystem (in progress)
 - Migration `20261208120000_bot_ecosystem` (additive): `SessionBot.installedById`, `SessionBot.disabledCommands`, `BotInvite` (code hash, 7-day expiry).
 - Invites: owner creates/lists/revokes (`/me/bots/:id/invites`), code `zzi_…` shown once; managers look up (`POST /bot-invites/lookup`) and install (`POST /sessions/:id/bots/install`) with chosen scopes ⊆ requested. Installed bots don't need their owner as a member (REST and gateway rules updated); owner/bot bans still remove/refuse them; leaving only removes bots that came in through the owner.
 - Session admin: `PATCH /sessions/:id/bots/:botId` (nickname, disabled commands); disabled commands are hidden and refused. Custom roles on bots work with the `moderation` scope (test: role with message.deleteAny).
 - Web: invite code in bot settings; install form and per-bot nickname/command toggles in session settings.
-- Tests: `bot-ecosystem.test.ts`.
+- Review round 1 (Codex): P1 queued installs surviving invite revocation, installs restoring removed scopes; P2 owner cleanup deleting a just-installed bot, rapid command toggles, old-server compatibility of the UI, missing enforcement tests. Fixed (invite and Bot rows re-read and locked in the install transaction; installed check under the lock; local toggle state; defaults for missing fields; live tests).
+- Tests: `bot-ecosystem.test.ts`; server 191/191.
 
 ## Follow-ups (not blocking)
 - Caddy/proxy access logs on the server may record full webhook URLs (outside the app); mask or disable query/path logging there when enabling webhooks in production.

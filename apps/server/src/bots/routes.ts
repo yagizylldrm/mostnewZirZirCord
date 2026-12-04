@@ -114,11 +114,13 @@ async function emitMember(app: FastifyInstance, sessionId: string, userId: strin
 }
 
 /** Takes a bot out of a session (its membership and its approval). Never touches a person. */
-export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string) {
+export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string, opts: { keepInstalled?: boolean } = {}) {
   const bot = await prisma.bot.findUnique({ where: { userId: botId }, select: { ownerId: true } });
   if (!bot) return false; // only bots; a person's membership is never touched here
   // Same lock as joining: a join that already checked bans can't insert after this removal.
   const had = await withBotOwnerLock(sessionId, bot.ownerId, async (tx) => {
+    // Checked here, under the lock: a manager may have installed it in the meantime.
+    if (opts.keepInstalled && (await tx.sessionBot.findUnique({ where: { sessionId_botId: { sessionId, botId } }, select: { installedById: true } }))?.installedById) return false;
     const sb = await tx.sessionBot.deleteMany({ where: { sessionId, botId } });
     const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
     return sb.count + m.count > 0;
@@ -142,7 +144,7 @@ export async function removeOwnersBotsFromSession(app: FastifyInstance, sessionI
   const where = { sessionId, bot: { ownerId }, ...(opts.includeInstalled ? {} : { installedById: null }) };
   const bots = await withBotOwnerLock(sessionId, ownerId, (tx) => tx.sessionBot.findMany({ where, select: { botId: true } }));
   for (const b of bots) {
-    await removeBotFromSession(app, sessionId, b.botId);
+    if (!(await removeBotFromSession(app, sessionId, b.botId, { keepInstalled: !opts.includeInstalled }))) continue;
     await audit({ sessionId, action: 'bot.removed_with_owner', targetId: b.botId, meta: { ownerId } });
   }
 }
@@ -193,6 +195,7 @@ export async function botRoutes(app: FastifyInstance) {
     const bot = await loadOwnBot(req.auth.userId, id);
     if (!bot) throw notFound('Bot');
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Bot" WHERE "userId" = ${id}::uuid FOR UPDATE`; // serialised with installs
       if (body.displayName !== undefined) await tx.user.update({ where: { id }, data: { displayName: body.displayName } });
       // Scopes the owner adds never extend what sessions already granted (effective = requested ∩ granted).
       await tx.bot.update({ where: { userId: id }, data: { description: body.description, scopes: body.scopes } });
@@ -412,9 +415,15 @@ export async function botRoutes(app: FastifyInstance) {
     if (!m.session.allowBots) throw forbidden('Turn on "Allow bots" first', 'bots_not_allowed');
     const inv = await findInvite(body.code);
     const botId = inv.botId;
-    const outside = body.scopes.filter((s) => !inv.bot.scopes.includes(s));
-    if (outside.length) throw badRequest(`This bot doesn't ask for ${outside.join(', ')}`, 'scope_not_requested');
     await withBotOwnerLock(id, inv.bot.ownerId, async (tx) => {
+      // Re-read under locks: the invite may have been revoked and the bot's scopes narrowed since.
+      const [live] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "BotInvite" WHERE id = ${inv.id}::uuid AND "expiresAt" > now() FOR UPDATE`;
+      if (!live) throw notFound('Invite');
+      const [cur] = await tx.$queryRaw<{ scopes: string[] }[]>`SELECT scopes FROM "Bot" WHERE "userId" = ${botId}::uuid FOR UPDATE`;
+      if (!cur) throw notFound('Invite');
+      inv.bot.scopes = cur.scopes;
+      const outside = body.scopes.filter((s) => !cur.scopes.includes(s));
+      if (outside.length) throw badRequest(`This bot doesn't ask for ${outside.join(', ')}`, 'scope_not_requested');
       const banned = await tx.sessionBan.findFirst({ where: { sessionId: id, userId: { in: [inv.bot.ownerId, botId] } }, select: { id: true } });
       if (banned) throw forbidden('This bot or its owner is banned from this session', 'banned');
       await tx.sessionBot.upsert({
