@@ -15,7 +15,7 @@ import { memberInclude, toChannelDTO, toMemberDTO, toRoleDTO, toSessionDTO } fro
 import { deleteKeys, deletePrefix } from '../lib/storage';
 import { deleteRoom, roomName } from '../voice/livekit';
 import { clearAccessCache, getSessionRoles, isSessionBanned } from './access';
-import { botRooms, dropSessionForBots } from '../bots/gateway';
+import { botRooms, dropSessionForBots, reopenSessionForBots } from '../bots/gateway';
 
 export interface SocketData {
   userId: string;
@@ -335,7 +335,12 @@ export class SessionHub {
     this.io.in(roomList).socketsLeave(roomList);
     await dropSessionForBots(this.io, sessionId);
 
-    await prisma.session.delete({ where: { id: sessionId } }); // cascades members, channels, messages, bans, attachments
+    try {
+      await prisma.session.delete({ where: { id: sessionId } }); // cascades members, channels, messages, bans, attachments
+    } catch (err) {
+      reopenSessionForBots(sessionId); // the session still exists: don't hide it from its bots forever
+      throw err;
+    }
 
     const pipeline = redis.pipeline();
     pipeline.del(K.presence(sessionId), K.host(sessionId));

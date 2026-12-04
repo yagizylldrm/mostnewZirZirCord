@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { io as ioc, type Socket } from 'socket.io-client';
 import { env } from '../src/env';
 import { prisma } from '../src/lib/db';
-import { botRooms, dropSessionForBots, refreshBotAccess } from '../src/bots/gateway';
+import { botRooms, dropSessionForBots, refreshBotAccess, refreshSessionBots } from '../src/bots/gateway';
 import { deleteUserAccount } from '../src/users/deletion';
 import { Client, startServer, validName } from './helpers';
 
@@ -260,6 +260,21 @@ describe('bot gateway', () => {
     const spy = vi.spyOn(prisma.sessionBot, 'findUnique').mockRejectedValueOnce(new Error('db down'));
     try {
       await refreshBotAccess(app.io, s.id, bot.id);
+    } finally {
+      spy.mockRestore();
+    }
+    await gone;
+    await owner.exit(s.id);
+  });
+
+  it("a failed session-wide refresh disconnects the session's bots", async () => {
+    const { owner, s, bot } = await setup('GwSessFault', ['messages.read']);
+    const b = await connectBot(bot.token);
+    await b.waitFor('bot:ready');
+    const gone = new Promise((res) => b.socket.once('disconnect', res));
+    const spy = vi.spyOn(prisma.sessionBot, 'findMany').mockRejectedValueOnce(new Error('db down'));
+    try {
+      await refreshSessionBots(app.io, s.id);
     } finally {
       spy.mockRestore();
     }

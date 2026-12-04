@@ -118,8 +118,21 @@ async function applyAccess(io: IO, sessionId: string, botId: string) {
 
 /** Same, for every bot that has a row in the session (approved or not). */
 export async function refreshSessionBots(io: IO, sessionId: string) {
-  const bots = await prisma.sessionBot.findMany({ where: { sessionId }, select: { botId: true } });
+  let bots: { botId: string }[];
+  try {
+    bots = await prisma.sessionBot.findMany({ where: { sessionId }, select: { botId: true } });
+  } catch (err) {
+    // Fail closed: every bot in the session reconnects and recomputes its access.
+    console.error('[bots] session refresh failed, disconnecting its bots', err);
+    io.in(botRooms.session(sessionId)).disconnectSockets(true);
+    return;
+  }
   await Promise.all(bots.map((b) => refreshBotAccess(io, sessionId, b.botId)));
+}
+
+/** Teardown of a session failed after dropSessionForBots(): its bots may see it again. */
+export function reopenSessionForBots(sessionId: string) {
+  closedSessions.delete(sessionId);
 }
 
 /** Every session a bot can see right now (for `bot:ready`). */

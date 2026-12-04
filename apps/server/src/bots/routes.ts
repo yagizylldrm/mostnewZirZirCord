@@ -227,9 +227,9 @@ export async function botRoutes(app: FastifyInstance) {
     const { id } = botParam.parse(req.params);
     const bot = await loadOwnBot(req.auth.userId, id);
     if (!bot) throw notFound('Bot');
-    await prisma.botToken.deleteMany({ where: { botId: id } }); // stop the token before the slower cleanup
+    app.io.in(botRooms.bot(id)).disconnectSockets(true); // live connections first, before anything that can fail
+    await prisma.botToken.deleteMany({ where: { botId: id } }); // then the token, before the slower cleanup
     forgetBot(id);
-    app.io.in(botRooms.bot(id)).disconnectSockets(true);
     await deleteUserAccount(app, id);
     await audit({ actorId: req.auth.userId, action: 'bot.deleted', targetId: id });
     return { ok: true };
