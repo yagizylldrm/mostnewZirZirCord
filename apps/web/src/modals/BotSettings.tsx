@@ -100,8 +100,23 @@ export function BotSettings() {
 function BotRow({ bot, onToken, onChange }: { bot: BotDTO; onToken: (token: string) => void; onChange: () => void }) {
   const [scopes, setScopes] = useState(bot.scopes);
   const dirty = scopes.slice().sort().join() !== bot.scopes.slice().sort().join();
+  const [invite, setInvite] = useState<string | null>(null);
   return (
     <div className="space-y-3 rounded-lg bg-side p-4">
+      {invite && (
+        <div className="space-y-2 rounded-lg border border-warn/50 bg-warn/10 p-3">
+          <p className="text-sm">Invite code for {bot.user.displayName}, valid 7 days. Session managers paste it in Session settings → Bots to install the bot; they choose what it may do. Shown only this once.</p>
+          <div className="flex items-center gap-2">
+            <code className="min-w-0 flex-1 truncate rounded bg-field px-2 py-1.5 font-mono text-xs">{invite}</code>
+            <Button type="button" variant="secondary" className="px-2 py-1.5" onClick={() => copyText(invite).then(() => zz.notify('Invite copied', 'success'))} aria-label="Copy invite">
+              <Copy size={14} />
+            </Button>
+          </div>
+          <Button type="button" variant="ghost" className="px-3 py-1.5 text-xs" onClick={() => setInvite(null)}>
+            Done
+          </Button>
+        </div>
+      )}
       <div className="flex items-center gap-3">
         <Avatar name={bot.user.displayName} url={bot.user.avatarUrl} staticUrl={bot.user.avatarStaticUrl} size={36} />
         <div className="min-w-0 flex-1">
@@ -132,6 +147,18 @@ function BotRow({ bot, onToken, onChange }: { bot: BotDTO; onToken: (token: stri
           }}
         >
           New token
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          className="px-3 py-1.5 text-xs"
+          title="A code session managers use to install this bot (valid 7 days)"
+          onClick={async () => {
+            const r = await zz.attempt(() => zz.api.createBotInvite(bot.user.id));
+            if (r) setInvite(r.code);
+          }}
+        >
+          Invite code
         </Button>
         <Button
           type="button"

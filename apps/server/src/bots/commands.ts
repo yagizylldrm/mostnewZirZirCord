@@ -116,11 +116,13 @@ export async function botCommandRoutes(app: FastifyInstance) {
     peopleOnly(req);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     await requireMember(id, req.auth.userId);
-    const bots = await prisma.sessionBot.findMany({ where: { sessionId: id, status: 'APPROVED' }, select: { botId: true } });
+    const bots = await prisma.sessionBot.findMany({ where: { sessionId: id, status: 'APPROVED' }, select: { botId: true, disabledCommands: true } });
+    const off = new Map(bots.map((b) => [b.botId, new Set(b.disabledCommands)]));
     const usable = (await Promise.all(bots.map(async (b) => ((await botSessionAccess(b.botId, id)) ? b.botId : null)))).filter((x): x is string => !!x);
     if (!usable.length) return { commands: [] };
     const rows = await prisma.botCommand.findMany({ where: { botId: { in: usable } }, include: { bot: { include: { user: true } } }, orderBy: [{ name: 'asc' }] });
-    const commands: SessionCommandDTO[] = rows.map((r) => ({ ...toCommandDTO(r), bot: toPublicUser(r.bot.user) }));
+    // Commands a manager turned off here aren't offered.
+    const commands: SessionCommandDTO[] = rows.filter((r) => !off.get(r.botId)?.has(r.name)).map((r) => ({ ...toCommandDTO(r), bot: toPublicUser(r.bot.user) }));
     return { commands };
   });
 
@@ -138,7 +140,8 @@ export async function botCommandRoutes(app: FastifyInstance) {
     const botAccess = await botSessionAccess(body.botId, session.id);
     if (!botAccess || !botAccess.channels.some((c) => c.id === id)) throw notFound('Command');
     const cmd = await prisma.botCommand.findUnique({ where: { botId_name: { botId: body.botId, name: body.name } } });
-    if (!cmd) throw notFound('Command');
+    const sb = await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: session.id, botId: body.botId } }, select: { disabledCommands: true } });
+    if (!cmd || sb?.disabledCommands.includes(body.name)) throw notFound('Command');
     const options = await validateOptions(session.id, toCommandDTO(cmd).options, body.options);
     if (!(await app.io.in(botRooms.bot(body.botId)).fetchSockets()).length) throw conflict('That bot is offline', 'bot_offline');
 

@@ -431,7 +431,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     }
     // A banned bot loses its place; a banned person's bots leave with them.
     if (user.isBot) await removeBotFromSession(app, id, user.id);
-    await removeOwnersBotsFromSession(app, id, user.id);
+    await removeOwnersBotsFromSession(app, id, user.id, { includeInstalled: true });
     return { ok: true };
   });
 

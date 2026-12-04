@@ -32,9 +32,10 @@ export async function botSessionAccess(botId: string, sessionId: string): Promis
     include: { session: { select: { allowBots: true, name: true } }, bot: { select: { scopes: true, ownerId: true, user: { select: { deletedAt: true } } } } },
   });
   if (!sb || sb.status !== 'APPROVED' || !sb.session.allowBots || sb.bot.user.deletedAt) return null;
-  // Same rules as REST (bots/access.ts): the owner must still be a member, nobody banned.
+  // Same rules as REST (bots/access.ts): the owner must still be a member (unless a manager
+  // installed the bot with an invite), and neither may be banned.
   const [owner, banned] = await Promise.all([
-    prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId: sb.bot.ownerId } }, select: { userId: true } }),
+    sb.installedById ? Promise.resolve(true) : prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId: sb.bot.ownerId } }, select: { userId: true } }),
     prisma.sessionBan.findFirst({ where: { sessionId, userId: { in: [botId, sb.bot.ownerId] } }, select: { id: true } }),
   ]);
   if (!owner || banned) return null;

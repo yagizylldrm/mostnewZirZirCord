@@ -2,6 +2,13 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Prisma, Session } from '@prisma/client';
 import {
+  BOT_INVITE_DAYS,
+  BOT_INVITE_RE,
+  type BotInviteDTO,
+  type BotInviteInfo,
+  MAX_BOT_INVITES,
+  installBotSchema,
+  sessionBotSettingsSchema,
   type BotDTO,
   type SessionBotDTO,
   MAX_BOTS_PER_USER,
@@ -21,6 +28,7 @@ import { clearAccessCache, requireMember } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 import { deleteUserAccount } from '../users/deletion';
 import { forgetBot, hashBotToken, newBotToken } from './auth';
+import { randomBytes } from 'node:crypto';
 import { botAccessAll, botRooms, refreshBotAccess } from './gateway';
 import { requireBotScope } from './access';
 import { kickFromSessionVoice } from '../voice/livekit';
@@ -106,11 +114,13 @@ async function emitMember(app: FastifyInstance, sessionId: string, userId: strin
 }
 
 /** Takes a bot out of a session (its membership and its approval). Never touches a person. */
-export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string) {
+export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string, opts: { keepInstalled?: boolean } = {}) {
   const bot = await prisma.bot.findUnique({ where: { userId: botId }, select: { ownerId: true } });
   if (!bot) return false; // only bots; a person's membership is never touched here
   // Same lock as joining: a join that already checked bans can't insert after this removal.
   const had = await withBotOwnerLock(sessionId, bot.ownerId, async (tx) => {
+    // Checked here, under the lock: a manager may have installed it in the meantime.
+    if (opts.keepInstalled && (await tx.sessionBot.findUnique({ where: { sessionId_botId: { sessionId, botId } }, select: { installedById: true } }))?.installedById) return false;
     const sb = await tx.sessionBot.deleteMany({ where: { sessionId, botId } });
     const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
     return sb.count + m.count > 0;
@@ -129,10 +139,12 @@ export async function removeBotFromSession(app: FastifyInstance, sessionId: stri
  * after the person's membership is gone (or the ban is written): under the same lock as
  * joins, so a join either finished before (and is removed here) or sees the change and fails.
  */
-export async function removeOwnersBotsFromSession(app: FastifyInstance, sessionId: string, ownerId: string) {
-  const bots = await withBotOwnerLock(sessionId, ownerId, (tx) => tx.sessionBot.findMany({ where: { sessionId, bot: { ownerId } }, select: { botId: true } }));
+export async function removeOwnersBotsFromSession(app: FastifyInstance, sessionId: string, ownerId: string, opts: { includeInstalled?: boolean } = {}) {
+  // Leaving only takes the bots that came in through the owner; banning the owner takes all.
+  const where = { sessionId, bot: { ownerId }, ...(opts.includeInstalled ? {} : { installedById: null }) };
+  const bots = await withBotOwnerLock(sessionId, ownerId, (tx) => tx.sessionBot.findMany({ where, select: { botId: true } }));
   for (const b of bots) {
-    await removeBotFromSession(app, sessionId, b.botId);
+    if (!(await removeBotFromSession(app, sessionId, b.botId, { keepInstalled: !opts.includeInstalled }))) continue;
     await audit({ sessionId, action: 'bot.removed_with_owner', targetId: b.botId, meta: { ownerId } });
   }
 }
@@ -183,6 +195,7 @@ export async function botRoutes(app: FastifyInstance) {
     const bot = await loadOwnBot(req.auth.userId, id);
     if (!bot) throw notFound('Bot');
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Bot" WHERE "userId" = ${id}::uuid FOR UPDATE`; // serialised with installs
       if (body.displayName !== undefined) await tx.user.update({ where: { id }, data: { displayName: body.displayName } });
       // Scopes the owner adds never extend what sessions already granted (effective = requested ∩ granted).
       await tx.bot.update({ where: { userId: id }, data: { description: body.description, scopes: body.scopes } });
@@ -278,7 +291,13 @@ export async function botRoutes(app: FastifyInstance) {
     requirePerson(req);
     const { id } = botParam.parse(req.params);
     await requireBotManager(id, req.auth.userId);
-    const rows = await prisma.sessionBot.findMany({ where: { sessionId: id }, include: { bot: { include: { user: true } } }, orderBy: { createdAt: 'asc' } });
+    const rows = await prisma.sessionBot.findMany({
+      where: { sessionId: id },
+      include: { bot: { include: { user: true, commands: { orderBy: { name: 'asc' } } } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const members = await prisma.sessionMember.findMany({ where: { sessionId: id, userId: { in: rows.map((r) => r.botId) } }, select: { userId: true, nickname: true } });
+    const nick = new Map(members.map((m) => [m.userId, m.nickname]));
     const bots: SessionBotDTO[] = rows.map((r) => ({
       bot: toPublicUser(r.bot.user),
       ownerId: r.bot.ownerId,
@@ -286,6 +305,10 @@ export async function botRoutes(app: FastifyInstance) {
       requestedScopes: r.requestedScopes,
       grantedScopes: r.grantedScopes,
       createdAt: r.createdAt.toISOString(),
+      installed: !!r.installedById,
+      disabledCommands: r.disabledCommands,
+      commands: r.bot.commands.map((c) => ({ name: c.name, description: c.description, options: (Array.isArray(c.options) ? c.options : []) as never })),
+      nickname: nick.get(r.botId) ?? null,
     }));
     return { bots };
   });
@@ -325,4 +348,115 @@ export async function botRoutes(app: FastifyInstance) {
     await audit({ sessionId: id, actorId: req.auth.userId, action: 'bot.removed', targetId: botId });
     return { ok: true };
   });
+
+  // ------------------------------------------------------------- invites (owner) and installs (managers)
+
+  app.get('/me/bots/:id/invites', auth, async (req) => {
+    requirePerson(req);
+    const { id } = botParam.parse(req.params);
+    if (!(await loadOwnBot(req.auth.userId, id))) throw notFound('Bot');
+    const rows = await prisma.botInvite.findMany({ where: { botId: id, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' } });
+    const invites: BotInviteDTO[] = rows.map((r) => ({ id: r.id, codeLast4: r.codeLast4, expiresAt: r.expiresAt.toISOString(), createdAt: r.createdAt.toISOString() }));
+    return { invites };
+  });
+
+  /** A new invite code (shown once) that session managers can use to install this bot. */
+  app.post('/me/bots/:id/invites', { ...auth, config: { rateLimit: { max: 20, timeWindow: '1 hour' } } }, async (req) => {
+    requirePerson(req);
+    requireBotsEnabled();
+    const { id } = botParam.parse(req.params);
+    if (!(await loadOwnBot(req.auth.userId, id))) throw notFound('Bot');
+    const code = `zzi_${randomBytes(24).toString('base64url')}`;
+    const expiresAt = new Date(Date.now() + BOT_INVITE_DAYS * 86_400_000);
+    const invite = await withUserAuthLock(req.auth.userId, async (tx) => {
+      await tx.botInvite.deleteMany({ where: { botId: id, expiresAt: { lte: new Date() } } });
+      if ((await tx.botInvite.count({ where: { botId: id } })) >= MAX_BOT_INVITES) throw conflict(`At most ${MAX_BOT_INVITES} open invites per bot`, 'invite_limit');
+      return tx.botInvite.create({ data: { botId: id, codeHash: hashBotToken(code), codeLast4: code.slice(-4), expiresAt } });
+    });
+    await audit({ actorId: req.auth.userId, action: 'bot.invite_created', targetId: id, meta: { inviteId: invite.id } });
+    return { code, invite: { id: invite.id, codeLast4: invite.codeLast4, expiresAt: expiresAt.toISOString(), createdAt: invite.createdAt.toISOString() } satisfies BotInviteDTO };
+  });
+
+  app.delete('/me/bots/:id/invites/:inviteId', auth, async (req) => {
+    requirePerson(req);
+    const { id, inviteId } = z.object({ id: z.string().uuid(), inviteId: z.string().uuid() }).parse(req.params);
+    if (!(await loadOwnBot(req.auth.userId, id))) throw notFound('Bot');
+    await prisma.botInvite.deleteMany({ where: { id: inviteId, botId: id } });
+    return { ok: true };
+  });
+
+  async function findInvite(code: string) {
+    const inv = BOT_INVITE_RE.test(code)
+      ? await prisma.botInvite.findUnique({ where: { codeHash: hashBotToken(code) }, include: { bot: { include: { user: true } } } })
+      : null;
+    if (!inv || inv.expiresAt <= new Date() || inv.bot.user.deletedAt) throw notFound('Invite');
+    return inv;
+  }
+
+  /** What a bot invite installs, so a manager can see what they'd grant. */
+  app.post('/bot-invites/lookup', { ...auth, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req): Promise<BotInviteInfo> => {
+    requirePerson(req);
+    requireBotsEnabled();
+    const { code } = z.object({ code: z.string().trim().max(64) }).parse(req.body);
+    const inv = await findInvite(code);
+    return { bot: toPublicUser(inv.bot.user), description: inv.bot.description, scopes: inv.bot.scopes, expiresAt: inv.expiresAt.toISOString() };
+  });
+
+  /**
+   * A session manager installs a bot with its owner's invite: approved at once with the scopes
+   * they pick (a subset of what it asks for). Its owner needn't be a member; bans still apply.
+   */
+  app.post('/sessions/:id/bots/install', { ...auth, config: { rateLimit: { max: 20, timeWindow: '1 hour' } } }, async (req) => {
+    requirePerson(req);
+    requireBotsEnabled();
+    const { id } = botParam.parse(req.params);
+    const body = installBotSchema.parse(req.body);
+    const m = await requireBotManager(id, req.auth.userId);
+    if (!m.session.allowBots) throw forbidden('Turn on "Allow bots" first', 'bots_not_allowed');
+    const inv = await findInvite(body.code);
+    const botId = inv.botId;
+    await withBotOwnerLock(id, inv.bot.ownerId, async (tx) => {
+      // Re-read under locks: the invite may have been revoked and the bot's scopes narrowed since.
+      const [live] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "BotInvite" WHERE id = ${inv.id}::uuid AND "expiresAt" > now() FOR UPDATE`;
+      if (!live) throw notFound('Invite');
+      const [cur] = await tx.$queryRaw<{ scopes: string[] }[]>`SELECT scopes FROM "Bot" WHERE "userId" = ${botId}::uuid FOR UPDATE`;
+      if (!cur) throw notFound('Invite');
+      inv.bot.scopes = cur.scopes;
+      const outside = body.scopes.filter((s) => !cur.scopes.includes(s));
+      if (outside.length) throw badRequest(`This bot doesn't ask for ${outside.join(', ')}`, 'scope_not_requested');
+      const banned = await tx.sessionBan.findFirst({ where: { sessionId: id, userId: { in: [inv.bot.ownerId, botId] } }, select: { id: true } });
+      if (banned) throw forbidden('This bot or its owner is banned from this session', 'banned');
+      await tx.sessionBot.upsert({
+        where: { sessionId_botId: { sessionId: id, botId } },
+        create: { sessionId: id, botId, status: 'APPROVED', requestedScopes: inv.bot.scopes, grantedScopes: body.scopes, approvedById: req.auth.userId, installedById: req.auth.userId },
+        update: { status: 'APPROVED', requestedScopes: inv.bot.scopes, grantedScopes: body.scopes, approvedById: req.auth.userId, installedById: req.auth.userId },
+      });
+      await tx.sessionMember.upsert({ where: { sessionId_userId: { sessionId: id, userId: botId } }, create: { sessionId: id, userId: botId }, update: {} });
+    });
+    clearAccessCache();
+    await audit({ sessionId: id, actorId: req.auth.userId, action: 'bot.installed', targetId: botId, meta: { scopes: body.scopes, inviteId: inv.id } });
+    await emitMember(app, id, botId);
+    await refreshBotAccess(app.io, id, botId);
+    return { bot: toPublicUser(inv.bot.user) };
+  });
+
+  /** Session managers: the bot's nickname here, and which of its commands are off. */
+  app.patch('/sessions/:id/bots/:botId', auth, async (req) => {
+    requirePerson(req);
+    const { id, botId } = sessionBotParam.parse(req.params);
+    const body = sessionBotSettingsSchema.parse(req.body);
+    await requireBotManager(id, req.auth.userId);
+    const sb = await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: id, botId } } });
+    if (!sb) throw notFound('Bot');
+    if (body.disabledCommands) {
+      await prisma.sessionBot.update({ where: { sessionId_botId: { sessionId: id, botId } }, data: { disabledCommands: [...new Set(body.disabledCommands)] } });
+    }
+    if (body.nickname !== undefined) {
+      await prisma.sessionMember.updateMany({ where: { sessionId: id, userId: botId }, data: { nickname: body.nickname || null } });
+      await emitMember(app, id, botId);
+    }
+    await audit({ sessionId: id, actorId: req.auth.userId, action: 'bot.session_settings', targetId: botId, meta: body });
+    return { ok: true };
+  });
+
 }
