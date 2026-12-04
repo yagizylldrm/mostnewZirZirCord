@@ -32,12 +32,28 @@ export function testDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   return url.toString();
 }
 
+/** The Redis database index a URL selects, parsed strictly (decimal only; ioredis reads it with parseInt). */
+function redisDbIndex(url: URL): number {
+  const path = url.pathname.replace(/^\//, '');
+  if (path === '') return 0;
+  if (!/^\d{1,2}$/.test(path)) throw new UnsafeTestTargetError(`The Redis database index must be a plain number, got "${path}".`);
+  return Number(path);
+}
+
+const redisTarget = (url: URL) => `${url.hostname}:${url.port || '6379'}/${redisDbIndex(url)}`;
+
 export function testRedisUrl(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.TEST_REDIS_URL;
-  const url = new URL(explicit ?? env.REDIS_URL ?? 'redis://localhost:6379');
+  const dev = new URL(env.REDIS_URL ?? 'redis://localhost:6379');
+  const url = new URL(explicit ?? dev.toString());
   requireLocal(url, 'The test Redis');
   if (!explicit) url.pathname = '/15';
-  const db = Number(url.pathname.replace(/^\//, '') || '0');
-  if (!Number.isInteger(db) || db === 0) throw new UnsafeTestTargetError('The test Redis must use its own database index (not 0, which dev uses). Tests flush it.');
+  const db = redisDbIndex(url);
+  if (db === 0) throw new UnsafeTestTargetError('The test Redis must use its own database index (not 0, which dev uses). Tests flush it.');
+  // Never the database the app itself uses (e.g. REDIS_URL=redis://localhost:6379/15).
+  if (redisTarget(url) === redisTarget(dev)) {
+    throw new UnsafeTestTargetError(`The test Redis (${redisTarget(url)}) is the same database as REDIS_URL. Set TEST_REDIS_URL to another index. Tests flush it.`);
+  }
+  url.pathname = `/${db}`;
   return url.toString();
 }

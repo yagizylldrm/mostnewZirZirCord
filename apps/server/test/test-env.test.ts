@@ -18,4 +18,12 @@ describe('test database and Redis targets', () => {
     expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://127.0.0.1:6379/0' })).toThrow(UnsafeTestTargetError);
     expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://127.0.0.1:6379' })).toThrow(UnsafeTestTargetError);
   });
+
+  it('parses the Redis index strictly and never reuses the dev Redis database', () => {
+    expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://localhost:6379/0xF' })).toThrow(UnsafeTestTargetError); // ioredis would select 0
+    expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://localhost:6379/1e1' })).toThrow(UnsafeTestTargetError);
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost:6379/15' })).toThrow(UnsafeTestTargetError);
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost:6379/3', TEST_REDIS_URL: 'redis://localhost:6379/3' })).toThrow(UnsafeTestTargetError);
+    expect(new URL(testRedisUrl({ REDIS_URL: 'redis://localhost:6379/3', TEST_REDIS_URL: 'redis://localhost:6379/07' })).pathname).toBe('/7');
+  });
 });
