@@ -238,7 +238,7 @@ export async function revokeAllSessions(
   keep: { deviceHash: string; issuedAt: number },
   password?: { verifiedHash: string; newHash: string },
 ) {
-  const tokens = await withUserAuthLock(userId, async (tx) => {
+  const { tokens, revokedAt } = await withUserAuthLock(userId, async (tx) => {
     const u = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true, tokensRevokedAt: true, deletedAt: true } });
     if (!u || u.deletedAt || (u.tokensRevokedAt && keep.issuedAt < u.tokensRevokedAt.getTime())) {
       throw unauthorized('Session expired, please sign in again');
@@ -250,9 +250,10 @@ export async function revokeAllSessions(
     await tx.refreshToken.deleteMany({ where: { userId } });
     await tx.pushDevice.deleteMany({ where: { userId, deviceHash: { not: keep.deviceHash } } });
     await tx.user.update({ where: { id: userId }, data: { tokensRevokedAt: now, ...(password ? { passwordHash: password.newHash } : {}) } });
-    markRevoked(userId, now.getTime()); // harmless if the commit then fails: it only refuses older tokens
-    return issueTokensTx(tx, userId, keep.deviceHash);
+    return { tokens: await issueTokensTx(tx, userId, keep.deviceHash), revokedAt: now.getTime() };
   });
+  // Only once committed: a rolled-back revocation must not keep refusing the old access tokens.
+  markRevoked(userId, revokedAt);
   await forgetKnownDevices(userId).catch((e) => console.error('[auth] forgetKnownDevices failed', e));
   await afterIssue(userId, keep.deviceHash); // this device stays known
   return tokens;

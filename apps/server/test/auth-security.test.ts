@@ -364,6 +364,8 @@ describe('revocation side effects', () => {
       txSpy.mockRestore();
       spy.mockRestore();
     }
+    expect((await a.req('GET', '/me')).status).toBe(200); // its access token isn't refused after the rollback
+    expect((await other.req('GET', '/me')).status).toBe(200);
     expect((await refresh(other)).status).toBe(200); // still signed in
     expect((await mk().req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: 'dev-txfail-01' })).status).toBe(200);
   });

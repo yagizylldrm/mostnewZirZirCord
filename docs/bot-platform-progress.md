@@ -103,6 +103,12 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
   - Post-commit housekeeping (known devices, pruning) is best effort, so it can't fail a successful request.
   - Clients compare token pairs by issue time (the newest wins): the storage merge on persist, stored-pair adoption, and late refresh answers.
   - Tests order the races deterministically by holding the same DB lock and counting waiters in `pg_stat_activity`. They also cover a commit failure (nothing changes), voice removal on both endpoints, and the push race. A mutation check confirmed that the takeover test fails without the fix.
+- **Codex verification round (P1×1 client, P2×4). Fixed:**
+  - A new pair from a password change or sign-out-others is stored for the account that made the request, even after an account switch.
+  - The in-memory revocation marker is set only after commit.
+  - A stale refresh 401 no longer clears a newer pair.
+  - Other tabs on the same device pick up the stored pair before they reconnect.
+- **Follow-up (P2):** serialising the cross-tab storage read-merge-write needs a shared lock (Web Locks on the web; none on React Native). The newest-pair-wins merge narrows the window but doesn't close it. Effect: at worst one tab is signed out. Not a security issue.
 - **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
 
 ## Follow-ups (not blocking)
