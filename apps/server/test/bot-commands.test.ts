@@ -143,6 +143,7 @@ describe('slash commands', () => {
     await prisma.sessionMember.update({ where: { sessionId_userId: { sessionId: s.id, userId: bot.user!.id } }, data: { timeoutUntil: new Date(Date.now() + 60_000) } });
     clearAccessCache();
     await expect(i.reply('while timed out')).rejects.toMatchObject({ code: 'timed_out' });
+    await expect(i.reply('privately', { ephemeral: true })).rejects.toMatchObject({ code: 'timed_out' });
     await prisma.sessionMember.update({ where: { sessionId_userId: { sessionId: s.id, userId: bot.user!.id } }, data: { timeoutUntil: null } });
     clearAccessCache();
 

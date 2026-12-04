@@ -190,6 +190,8 @@ export async function botCommandRoutes(app: FastifyInstance) {
       // The caller must still be allowed to see this channel (not removed, banned or channel-banned since).
       const caller = await requireChannelAccess(ix.channelId, ix.userId).catch(() => null);
       if (!caller) throw forbidden('The person who ran this command can no longer see this channel', 'caller_gone');
+      // A timed-out bot can't answer at all, privately either.
+      assertNotTimedOut((await requireChannelAccess(ix.channelId, ix.botId)).member);
       app.io.to(rooms.user(ix.userId)).emit('command:response', { interactionId: id, channelId: ix.channelId, bot: toPublicUser(bot), content: body.content });
       return { ok: true };
     }
