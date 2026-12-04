@@ -33,4 +33,9 @@ describe('test database and Redis targets', () => {
     expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://localhost:6379/9?db=0' })).toThrow(UnsafeTestTargetError);
     expect(new URL(testRedisUrl({ REDIS_URL: 'redis://127.0.0.1:6379/0' })).pathname).toBe('/15');
   });
+
+  it('uses ioredis precedence: the path and port in the URL win over query options', () => {
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost:6379/15?db=0' })).toThrow(UnsafeTestTargetError); // dev is on 15
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://localhost?port=6379&db=4', TEST_REDIS_URL: 'redis://localhost:6379/4' })).toThrow(UnsafeTestTargetError);
+  });
 });

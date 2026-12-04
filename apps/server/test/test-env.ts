@@ -42,13 +42,14 @@ function redisDbIndex(url: URL): number {
 
 /**
  * Where a Redis URL points, normalised the way ioredis reads it: loopback aliases are one host,
- * and a `?db=` query wins over the path. Used to make sure tests never flush the app's database.
+ * and `?db=` / `?port=` only count when the path / authority don't set them (as in ioredis). Used to make sure tests never flush the app's database.
  */
 function redisTarget(url: URL): string {
   const host = LOCAL_HOSTS.has(url.hostname) ? 'loopback' : url.hostname;
-  const port = url.searchParams.get('port') ?? (url.port || '6379');
+  // ioredis: values in the URL itself win over query options, which only fill in what's missing.
+  const port = url.port || url.searchParams.get('port') || '6379';
   const queryDb = url.searchParams.get('db');
-  const db = queryDb !== null ? redisDbIndex(new URL(`redis://x/${queryDb}`)) : redisDbIndex(url);
+  const db = url.pathname.replace(/^\//, '') !== '' || queryDb === null ? redisDbIndex(url) : redisDbIndex(new URL(`redis://x/${queryDb}`));
   return `${host}:${port}/${db}`;
 }
 
