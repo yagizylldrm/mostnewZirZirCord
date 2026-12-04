@@ -80,12 +80,12 @@ function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => vo
   // The preview belongs to the code that was checked; Install sends that code, not the input.
   const [info, setInfo] = useState<(BotInviteInfo & { code: string }) | null>(null);
   const [scopes, setScopes] = useState<string[]>([]);
-  const latest = useRef('');
+  const latest = useRef(0); // each check and each edit gets a new number; only the latest answer counts
   const look = async () => {
     const checked = code.trim();
-    latest.current = checked;
+    const mine = ++latest.current;
     const r = await zz.attempt(() => zz.api.lookupBotInvite(checked));
-    if (r && latest.current === checked) {
+    if (r && latest.current === mine) {
       setInfo({ ...r, code: checked });
       setScopes(r.scopes.filter((s) => s.startsWith('messages.')));
     }
@@ -101,7 +101,7 @@ function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => vo
     <div className="space-y-2 rounded-lg bg-side p-4">
       <div className="text-sm font-semibold">Install a bot with an invite code</div>
       <div className="flex gap-2">
-        <input className={inputCls} value={code} onChange={(e) => (setCode(e.target.value), setInfo(null), (latest.current = ''))} placeholder="zzi_…" />
+        <input className={inputCls} value={code} onChange={(e) => (setCode(e.target.value), setInfo(null), latest.current++)} placeholder="zzi_…" />
         <Button type="button" variant="secondary" className="px-3 text-xs" disabled={!code.trim()} onClick={look}>
           Check
         </Button>
