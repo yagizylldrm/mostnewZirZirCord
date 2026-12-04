@@ -46,6 +46,8 @@ export function createRealtime(httpServer: HttpServer) {
   io.use(async (socket, next) => {
     try {
       const verdict = checkClient(socket.handshake.headers.origin, socket.handshake.auth?.client);
+      // Bot connections (Faz 1+ authenticate them with bot tokens): refused until then.
+      if ((!verdict.ok && verdict.always) || (verdict.ok && verdict.bot)) return next(new Error(verdict.ok ? 'bot_auth_unavailable' : verdict.code));
       if (!verdict.ok) {
         if (enforceClientCheck()) return next(new Error(verdict.code));
         console.warn(`[socket] client check failed: ${verdict.code} (log only)`);

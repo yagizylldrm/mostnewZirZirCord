@@ -6,17 +6,24 @@
  *
  *   npm run deploy:api -- --host=ubuntu@1.2.3.4   # first time (the host is remembered)
  *   npm run deploy:api                            # later deploys
- *   npm run deploy:api -- --config-only           # only update .env / compose, no image rebuild
+ *   npm run deploy:api -- --config-only           # only update compose / new settings, no image rebuild
+ *   npm run deploy:api -- --update-config         # replace the server's .env with infra/.env.cloud (backed up first)
+ *
+ * The server's .env is production configuration: by default a deploy keeps it exactly as it is
+ * and only adds settings it doesn't have yet (new variables of new code). Settings that differ
+ * from infra/.env.cloud are listed by name; --update-config applies them after a backup.
+ * Values are never printed. See scripts/lib/server-env.mjs.
  *
  * Options: --key=~/.ssh/zirzircord_oracle  --platform=linux/amd64 (use linux/arm64 for Ampere A1)
  * The API address is https://<ip-with-dashes>.sslip.io unless API_DOMAIN is set in infra/.env.cloud.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { createECDH, randomBytes } from 'node:crypto';
+import { createECDH, createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseServerEnv, planServerEnv, renderServerEnv, validateServerEnv } from './lib/server-env.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const envFile = path.join(root, 'infra/.env.cloud');
@@ -118,14 +125,12 @@ const serverEnv = {
   LIVEKIT_URL: cfg.LIVEKIT_URL,
   LIVEKIT_API_KEY: cfg.LIVEKIT_API_KEY,
   LIVEKIT_API_SECRET: cfg.LIVEKIT_API_SECRET,
+  // Bot accounts (off until explicitly enabled in production).
+  BOTS_ENABLED: cfg.BOTS_ENABLED || 'false',
 };
-// Single quotes: Docker Compose then takes the value literally (no $-interpolation).
-const dotenv = Object.entries(serverEnv)
-  .map(([k, v]) => {
-    if (v.includes("'")) die(`${k} contains a single quote, which the server .env can't hold`);
-    return `${k}='${v}'`;
-  })
-  .join('\n');
+for (const [k, v] of Object.entries(serverEnv)) if (v === undefined) delete serverEnv[k];
+const localProblems = validateServerEnv(serverEnv);
+if (localProblems.length) die(`infra/.env.cloud is not valid:\n  - ${localProblems.join('\n  - ')}`);
 
 // ---- deploy ----
 log(`target ${host} → ${apiUrl}`);
@@ -149,31 +154,72 @@ if (!flag('config-only')) {
   }).catch((e) => die(e.message));
 }
 
-log('uploading config…');
-for (const f of ['docker-compose.yml', 'Caddyfile']) {
-  remote(`cat > ~/${REMOTE_DIR}/${f}`, { input: readFileSync(path.join(root, 'infra/oracle', f)) });
+const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+
+log('checking the server configuration…');
+// Read in memory only; never printed or saved locally.
+const currentText = remote(`cat ~/${REMOTE_DIR}/.env 2>/dev/null || true`, { quiet: true }).toString();
+const current = currentText.trim() ? parseServerEnv(currentText) : null;
+const plan = planServerEnv(current, serverEnv, { updateConfig: flag('update-config') });
+const nextProblems = validateServerEnv(plan.next);
+if (nextProblems.length) die(`the resulting server configuration would not be valid (nothing was changed):\n  - ${nextProblems.join('\n  - ')}`);
+if (plan.differing.length) {
+  log(`keeping the server's values for: ${plan.differing.join(', ')} (they differ from infra/.env.cloud; --update-config applies them)`);
 }
-remote(`umask 077 && cat > ~/${REMOTE_DIR}/.env`, { input: dotenv + '\n' });
+if (plan.action === 'keep') log('server .env unchanged');
+else {
+  if (current) {
+    remote(`cd ~/${REMOTE_DIR} && umask 077 && cp -p .env .env.backup-${stamp}`);
+    log(`backed up the server .env as .env.backup-${stamp}`);
+  }
+  if (plan.action === 'write') log('writing the server .env (first deploy)');
+  if (plan.added.length) log(`adding settings: ${plan.added.join(', ')}`);
+  if (plan.changed.length) log(`updating settings: ${plan.changed.join(', ')}`);
+  if (plan.removed.length) log(`removing settings: ${plan.removed.join(', ')}`);
+  let rendered;
+  try {
+    rendered = renderServerEnv(plan.next);
+  } catch (e) {
+    die(e.message);
+  }
+  // Write to a temp file and move it into place, so a failed upload never leaves a half-written .env.
+  remote(`cd ~/${REMOTE_DIR} && umask 077 && cat > .env.new && mv .env.new .env`, { input: rendered });
+}
+
+log('uploading compose / Caddy files…');
+for (const f of ['docker-compose.yml', 'Caddyfile']) {
+  const local = readFileSync(path.join(root, 'infra/oracle', f));
+  const remoteSum = remote(`sha256sum ~/${REMOTE_DIR}/${f} 2>/dev/null | cut -d' ' -f1 || true`, { quiet: true }).toString().trim();
+  if (remoteSum === sha(local)) continue;
+  if (remoteSum) {
+    remote(`cd ~/${REMOTE_DIR} && cp -p ${f} ${f}.backup-${stamp}`);
+    log(`${f} differs on the server: replaced, previous copy kept as ${f}.backup-${stamp}`);
+  }
+  remote(`cd ~/${REMOTE_DIR} && cat > ${f}.new && mv ${f}.new ${f}`, { input: local });
+}
 
 log('starting API + Redis + Caddy…');
 remote(`cd ~/${REMOTE_DIR} && sudo docker compose up -d --remove-orphans && sudo docker image prune -f >/dev/null`);
 
+// The address the server is actually configured for (kept from its .env unless --update-config).
+const liveUrl = plan.next.PUBLIC_API_URL || apiUrl;
 log('waiting for HTTPS health check (first run also fetches the certificate)…');
 const end = Date.now() + 180_000;
 let ok = false;
 while (Date.now() < end && !ok) {
   try {
-    ok = (await fetch(`${apiUrl}/health`)).ok;
+    ok = (await fetch(`${liveUrl}/health`)).ok;
   } catch {}
   if (!ok) await new Promise((r) => setTimeout(r, 3000));
 }
 if (!ok) {
   remote(`cd ~/${REMOTE_DIR} && sudo docker compose ps && sudo docker compose logs --tail=40 api caddy`);
-  die(`API not reachable at ${apiUrl}/health (see the logs above)`);
+  die(`API not reachable at ${liveUrl}/health (see the logs above)`);
 }
 
 console.log(`
-\x1b[32m  API is live\x1b[0m: ${apiUrl}
-  Website: npm run deploy:web -- --api-url=${apiUrl}
+\x1b[32m  API is live\x1b[0m: ${liveUrl}
+  Website: npm run deploy:web -- --api-url=${liveUrl}
   Logs:    ssh -i ${key} ${host} 'cd ~/${REMOTE_DIR} && sudo docker compose logs -f api'
 `);

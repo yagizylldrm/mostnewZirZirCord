@@ -10,5 +10,11 @@ declare module 'fastify' {
   }
   interface FastifyRequest {
     auth: AuthContext;
+    /** Sent the bot client id (X-ZZ-Client: bot/…). */
+    botClient: boolean;
+  }
+  interface FastifyContextConfig {
+    /** This route may be used by bot accounts (default-deny for everything else). */
+    bot?: boolean;
   }
 }

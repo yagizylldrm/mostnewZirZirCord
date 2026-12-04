@@ -20,7 +20,7 @@
     "dist:tauri:win": "npm run build:win -w @zirzircord/desktop-tauri",
     "build": "npm run build -w @zirzircord/server && npm run build -w @zirzircord/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present && node --test scripts/lib/",
     "live": "node scripts/live.mjs",
     "deploy:web": "node scripts/live.mjs --redeploy-web --api-url=https://api.yagizylldrm.dev",
     "deploy:api": "node scripts/deploy-api.mjs"
