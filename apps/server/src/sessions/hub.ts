@@ -247,7 +247,7 @@ export class SessionHub {
     const remaining = await redis.scard(K.conns(sessionId, userId));
     if (remaining === 0 && (await this.isPresent(sessionId, userId))) {
       this.schedule(`${sessionId}:${userId}`, this.graceMs, async () => {
-        if ((await redis.scard(K.conns(sessionId, userId))) === 0) await this.leave(sessionId, userId);
+        if ((await redis.scard(K.conns(sessionId, userId))) === 0) await this.leave(sessionId, userId, { ifIdle: true });
       });
     }
   }
@@ -255,13 +255,24 @@ export class SessionHub {
   /**
    * Removes a user's presence from a session (explicit leave, grace expiry, kick, ban).
    * Recomputes the host and closes/sleeps the session if it is now empty.
+   *
+   * Only someone who was actually present can empty a session: whether they were is
+   * decided by the removal itself, inside the session lock, so a leave for a user who
+   * isn't there (a stranger's session:exit, a kick of an absent member, a second
+   * concurrent leave) changes nothing and never closes or sleeps the session.
+   *
+   * `ifIdle` (grace expiry, restart recovery): only leave if the user still has no live
+   * connection, checked inside the lock. Otherwise a reconnect landing between the timer's
+   * own check and this lock would be undone (connections wiped, presence removed).
    */
-  async leave(sessionId: string, userId: string) {
+  async leave(sessionId: string, userId: string, opts: { ifIdle?: boolean } = {}) {
     this.cancelTimer(`${sessionId}:${userId}`);
     await withLock(`sess:${sessionId}`, async () => {
+      if (opts.ifIdle && (await redis.scard(K.conns(sessionId, userId))) > 0) return;
       await redis.del(K.conns(sessionId, userId));
-      await redis.zrem(K.presence(sessionId), userId);
+      const wasPresent = (await redis.zrem(K.presence(sessionId), userId)) === 1;
       await this.detachUserSockets(sessionId, userId);
+      if (!wasPresent) return;
       const p = await this.broadcastPresence(sessionId);
       if (p.present.length === 0) await this.closeOrSleep(sessionId, 'empty');
     });
@@ -354,7 +365,7 @@ export class SessionHub {
       const sessionId = key.slice('pres:'.length);
       for (const userId of await redis.zrange(key, 0, -1)) {
         this.schedule(`${sessionId}:${userId}`, this.graceMs, async () => {
-          if ((await redis.scard(K.conns(sessionId, userId))) === 0) await this.leave(sessionId, userId);
+          if ((await redis.scard(K.conns(sessionId, userId))) === 0) await this.leave(sessionId, userId, { ifIdle: true });
         });
       }
     }

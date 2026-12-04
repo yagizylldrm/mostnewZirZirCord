@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { AudioSession, VideoView } from '@livekit/react-native';
 import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, listedMembers, memberName, mentionsToText, sessionUnread, mediaLabel, myActor, actorOf, memberColor } from '@zirzircord/client-core';
-import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, type MessageDTO } from '@zirzircord/shared';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, canDeleteMessage, type MessageDTO } from '@zirzircord/shared';
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentRef, useEffect, useMemo, useState, useRef } from 'react';
 import { AppState as RNAppState } from 'react-native';
@@ -330,7 +330,7 @@ function Messages({ sessionId, channelId, onReply }: { sessionId: string; channe
             )}
             {!timedOut && <Btn variant="secondary" title="Reply" onPress={() => (setActions(null), onReply(actions))} />}
             {!!actions.content && <Btn variant="secondary" title="Copy text" onPress={async () => (setActions(null), await Clipboard.setStringAsync(actions.content), zz.notify('Copied', 'success'))} />}
-            {(actions.authorId === meId || can(myActor(view, zz.state.me?.id), 'message.deleteAny')) && (
+            {canDeleteMessage(myActor(view, meId), meId, actions.authorId, actions.authorId && view?.members[actions.authorId] ? actorOf(view, actions.authorId) : null) && (
               <Btn
                 variant="danger"
                 title="Delete message"

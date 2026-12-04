@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import argon2 from 'argon2';
+import { verifyPassword } from '../lib/argon';
 import { PROFILE_IMAGE_MAX_BYTES, deleteAccountSchema, mediaUploadSchema, nameProblem, updateProfileSchema } from '@zirzircord/shared';
 import { prisma } from '../lib/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
@@ -105,7 +105,7 @@ export async function userRoutes(app: FastifyInstance) {
     const { password } = deleteAccountSchema.parse(req.body ?? {});
     const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth.userId } });
     if (!user.isGuest) {
-      if (!password || !user.passwordHash || !(await argon2.verify(user.passwordHash, password))) {
+      if (!password || !user.passwordHash || !(await verifyPassword(user.passwordHash, password))) {
         throw forbidden('Wrong password', 'wrong_password');
       }
     }

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { LIMITS, MAX_REACTIONS_PER_MESSAGE, can, canMentionEveryone, editMessageSchema, neutralizeEveryone, parseMentions, reactionEmojiSchema, sendMessageSchema } from '@zirzircord/shared';
+import { LIMITS, MAX_REACTIONS_PER_MESSAGE, can, canDeleteMessage, canMentionEveryone, editMessageSchema, neutralizeEveryone, parseMentions, reactionEmojiSchema, sendMessageSchema } from '@zirzircord/shared';
 import { prisma } from '../lib/db';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { toMessageDTO, toReactionDTOs } from '../lib/serializers';
@@ -10,7 +10,7 @@ import { notifyNewMessage } from '../notify';
 import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spam';
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
-import { requireChannelAccess } from '../sessions/access';
+import { findMemberActor, requireChannelAccess } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 
 const cid = z.object({ id: z.string().uuid() });
@@ -207,8 +207,10 @@ export async function messageRoutes(app: FastifyInstance) {
     const { id } = cid.parse(req.params);
     const msg = await prisma.message.findUnique({ where: { id }, include });
     if (!msg) throw notFound('Message');
-    const { actor } = await requireChannelAccess(msg.channelId, req.auth.userId);
-    if (msg.authorId !== req.auth.userId && !can(actor, 'message.deleteAny')) throw forbidden();
+    const { actor, session } = await requireChannelAccess(msg.channelId, req.auth.userId);
+    // Someone else's message: also check rank against its author (if they're still a member).
+    const author = msg.authorId && msg.authorId !== req.auth.userId ? await findMemberActor(session.id, msg.authorId) : null;
+    if (!canDeleteMessage(actor, req.auth.userId, msg.authorId, author)) throw forbidden();
     await prisma.message.delete({ where: { id } });
     await deleteKeys(msg.attachments.flatMap((a) => [a.storageKey, a.thumbnailKey].filter(Boolean) as string[])).catch(() => {});
     app.io.to(rooms.channel(msg.channelId)).emit('message:deleted', { channelId: msg.channelId, messageId: id });
