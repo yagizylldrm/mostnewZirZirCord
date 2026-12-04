@@ -3,6 +3,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { unauthorized } from '../lib/errors';
+import { redis } from '../lib/redis';
 
 const secret = new TextEncoder().encode(env.JWT_SECRET);
 const ACCESS_TTL = '15m';
@@ -75,6 +76,7 @@ export async function issueTokens(userId: string, deviceHash: string) {
       expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
     },
   });
+  await rememberDevice(userId, deviceHash);
   const accessToken = await signAccessToken({ userId, deviceHash });
   return { accessToken, refreshToken };
 }
@@ -107,4 +109,27 @@ export async function revokeRefreshToken(refreshToken: string): Promise<string |
   const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(refreshToken) }, select: { userId: true } });
   await prisma.refreshToken.deleteMany({ where: { tokenHash: sha256(refreshToken) } });
   return row?.userId ?? null;
+}
+
+// ------------------------------------------------------------ known devices
+
+/** Devices that signed in to an account recently; they skip the per-email login lockout. */
+const knownDevicesKey = (userId: string) => `knowndev:${userId}`;
+const KNOWN_DEVICE_TTL_S = 90 * 24 * 60 * 60;
+const KNOWN_DEVICE_MAX = 50;
+
+async function rememberDevice(userId: string, deviceHash: string) {
+  const key = knownDevicesKey(userId);
+  // Bounded: a flood of new device ids can't grow the set without limit (the newest stops being remembered).
+  if ((await redis.sismember(key, deviceHash)) === 1 || (await redis.scard(key)) < KNOWN_DEVICE_MAX) {
+    await redis.multi().sadd(key, deviceHash).expire(key, KNOWN_DEVICE_TTL_S).exec();
+  }
+}
+
+export async function isKnownDevice(userId: string, deviceHash: string) {
+  return (await redis.sismember(knownDevicesKey(userId), deviceHash)) === 1;
+}
+
+export async function forgetKnownDevices(userId: string) {
+  await redis.del(knownDevicesKey(userId));
 }

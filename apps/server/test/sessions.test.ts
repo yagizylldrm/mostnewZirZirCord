@@ -230,6 +230,61 @@ describe('moderation and permissions', () => {
   });
 });
 
+describe('moderation hierarchy', () => {
+  it('mods cannot delete messages of the owner or other mods, nor lift bans issued above them', async () => {
+    const owner = await (await mk().register('Boss')).connect();
+    const mod = await (await mk().register('ModOne')).connect();
+    const mod2 = await (await mk().register('ModTwo')).connect();
+    const member = await (await mk().register('Pleb')).connect();
+    const banned = await mk().register('Outsider');
+    const s = await createSession(owner);
+    const snap = await owner.enter(s.id);
+    for (const c of [mod, mod2, member]) {
+      await c.req('POST', '/sessions/join', { code: s.code });
+      await c.enter(s.id);
+    }
+    await banned.req('POST', '/sessions/join', { code: s.code });
+    for (const c of [mod, mod2]) expect((await owner.req('POST', `/sessions/${s.id}/mods`, { publicId: c.publicId })).status).toBe(200);
+    const text = snap.channels.find((c) => c.type === 'TEXT')!;
+    const post = async (c: Client, content: string) => (await c.req('POST', `/channels/${text.id}/messages`, { content })).body.message.id as string;
+
+    expect((await mod.req('DELETE', `/messages/${await post(owner, 'owner msg')}`)).status).toBe(403);
+    expect((await mod.req('DELETE', `/messages/${await post(mod2, 'mod msg')}`)).status).toBe(403);
+    expect((await mod.req('DELETE', `/messages/${await post(member, 'member msg')}`)).status).toBe(200);
+    expect((await owner.req('DELETE', `/messages/${await post(mod2, 'mod msg 2')}`)).status).toBe(200);
+    expect((await mod.req('DELETE', `/messages/${await post(mod, 'own msg')}`)).status).toBe(200);
+
+    // Session bans: the owner's can't be lifted by a mod; a mod's own ban can.
+    expect((await owner.req('POST', `/sessions/${s.id}/bans`, { userId: banned.userId })).status).toBe(200);
+    expect((await mod.req('DELETE', `/sessions/${s.id}/bans/${banned.userId}`)).status).toBe(403);
+    expect((await owner.req('DELETE', `/sessions/${s.id}/bans/${banned.userId}`)).status).toBe(200);
+    expect((await mod2.req('POST', `/sessions/${s.id}/bans`, { userId: banned.userId })).status).toBe(200);
+    expect((await mod.req('DELETE', `/sessions/${s.id}/bans/${banned.userId}`)).status).toBe(403); // a peer's ban
+    expect((await mod2.req('DELETE', `/sessions/${s.id}/bans/${banned.userId}`)).status).toBe(200); // their own
+
+    // Channel bans: same rule.
+    expect((await owner.req('POST', `/channels/${text.id}/bans/${member.userId}`, {})).status).toBe(200);
+    expect((await mod.req('DELETE', `/channels/${text.id}/bans/${member.userId}`)).status).toBe(403);
+    expect((await owner.req('DELETE', `/channels/${text.id}/bans/${member.userId}`)).status).toBe(200);
+    // Lifting a ban that doesn't exist stays a harmless no-op.
+    expect((await mod.req('DELETE', `/channels/${text.id}/bans/${member.userId}`)).status).toBe(200);
+    for (const c of [owner, mod, mod2, member]) await c.exit(s.id);
+  });
+
+  it('session:exit only accepts session ids and never closes a session the user is not in', async () => {
+    const owner = await (await mk().guest('Fresh')).connect();
+    const stranger = await (await mk().guest('Stranger')).connect();
+    const s = await createSession(owner); // nobody present yet
+    await expect(stranger.exit({ not: '' } as unknown as string)).rejects.toThrow();
+    await expect(stranger.exit('not-a-uuid')).rejects.toThrow();
+    await stranger.exit(s.id); // not present: a no-op
+    expect(await prisma.session.findUnique({ where: { id: s.id } })).not.toBeNull();
+    await expect(stranger.enter('not-a-uuid')).rejects.toThrow();
+    await owner.enter(s.id);
+    await owner.exit(s.id);
+  });
+});
+
 describe('accounts', () => {
   it('upgrading a guest keeps the same public id; refresh rotates tokens', async () => {
     const g = await mk().guest('Upgrader');

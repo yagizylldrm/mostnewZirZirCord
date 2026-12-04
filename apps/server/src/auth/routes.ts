@@ -8,11 +8,18 @@ import { redis } from '../lib/redis';
 import { deleteUserAccount } from '../users/deletion';
 import { toSelfUser } from '../lib/serializers';
 import { createUserWithPublicId } from '../lib/users';
-import { findRefreshTokenOwner, hashDevice, issueTokens, revokeRefreshToken, rotateRefreshToken } from './tokens';
+import { findRefreshTokenOwner, hashDevice, isKnownDevice, issueTokens, revokeRefreshToken, rotateRefreshToken } from './tokens';
 
 /** Verified against for unknown emails, so a login takes the same time either way. */
 const DUMMY_HASH = argon2.hash('zirzircord-timing-equaliser');
-const LOGIN_MAX_FAILURES = 10;
+/**
+ * Failed-login lockout. Counted per (email, IP), so a stranger can't lock someone out of
+ * their own account just by knowing the email. A per-email ceiling stops slow guessing
+ * spread over many IPs; devices that signed in to the account before skip that ceiling,
+ * so such an attack can't lock the owner out either.
+ */
+const LOGIN_MAX_FAILURES_PER_IP = 10;
+const LOGIN_MAX_FAILURES_PER_EMAIL = 50;
 const LOGIN_LOCK_SECONDS = 15 * 60;
 
 export async function authRoutes(app: FastifyInstance) {
@@ -43,19 +50,23 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/login', limited, async (req): Promise<AuthResponse> => {
     const body = loginSchema.parse(req.body);
     const email = body.email.toLowerCase();
-    // Per-account lockout on top of the per-IP limit (stops distributed guessing).
-    const failKey = `loginfail:${email}`;
-    if (Number(await redis.get(failKey)) >= LOGIN_MAX_FAILURES) {
+    const ipKey = `loginfail:${email}:${req.ip}`;
+    const emailKey = `loginfail:${email}`;
+    const deviceHash = hashDevice(body.deviceId);
+    const [ipFails, emailFails] = (await redis.mget(ipKey, emailKey)).map(Number);
+    const user = await prisma.user.findUnique({ where: { email } });
+    const emailLocked = emailFails >= LOGIN_MAX_FAILURES_PER_EMAIL && !(user && (await isKnownDevice(user.id, deviceHash)));
+    if (ipFails >= LOGIN_MAX_FAILURES_PER_IP || emailLocked) {
       throw new HttpError(429, 'too_many_attempts', 'Too many failed attempts. Try again in 15 minutes.');
     }
-    const user = await prisma.user.findUnique({ where: { email } });
     const ok = await argon2.verify(user?.passwordHash ?? (await DUMMY_HASH), body.password);
     if (!user?.passwordHash || !ok) {
-      await redis.multi().incr(failKey).expire(failKey, LOGIN_LOCK_SECONDS).exec();
+      await redis.multi().incr(ipKey).expire(ipKey, LOGIN_LOCK_SECONDS).incr(emailKey).expire(emailKey, LOGIN_LOCK_SECONDS).exec();
       throw unauthorized('Wrong email or password');
     }
-    await redis.del(failKey);
-    const tokens = await issueTokens(user.id, hashDevice(body.deviceId));
+    // Only this IP's counter is cleared: the per-email one keeps counting a distributed attack.
+    await redis.del(ipKey);
+    const tokens = await issueTokens(user.id, deviceHash);
     return { ...tokens, user: toSelfUser(user) };
   });
 

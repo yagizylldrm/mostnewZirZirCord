@@ -229,6 +229,28 @@ describe('security fixes', () => {
     expect(r.body.error).toBe('too_many_attempts');
   });
 
+  it('the lock is per IP: someone hammering an email cannot lock its owner out', async () => {
+    const acc = await registered('Victim');
+    const attacker = mk();
+    for (let i = 0; i < 10; i++) await attacker.req('POST', '/auth/login', { email: acc.email, password: `nope-${i}`, deviceId: 'dev-attacker1' });
+    expect((await attacker.req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: 'dev-attacker1' })).status).toBe(429);
+    const owner = mk(); // another IP
+    expect((await owner.req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: 'dev-owner-new' })).status).toBe(200);
+  });
+
+  it('a distributed attack hits the per-email ceiling, but devices that signed in before still get in', async () => {
+    const acc = await registered('Target'); // acc.deviceId is now a known device
+    for (let i = 0; i < 50; i++) {
+      const bot = mk(); // a new IP each time
+      expect((await bot.req('POST', '/auth/login', { email: acc.email, password: `guess-${i}`, deviceId: `dev-bot-${i}-xx` })).status).toBe(401);
+    }
+    const stranger = mk();
+    const blocked = await stranger.req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: 'dev-new-device' });
+    expect(blocked.status).toBe(429);
+    const sameDeviceNewIp = mk();
+    expect((await sameDeviceNewIp.req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: acc.deviceId })).status).toBe(200);
+  });
+
   it('throttles session:enter floods on a socket', async () => {
     const c = await (await mk().guest('Spammer')).connect();
     const { s } = await sessionWith(c, {}); // 1 enter used

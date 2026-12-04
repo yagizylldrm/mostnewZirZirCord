@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { banSchema, can, channelNotifySchema, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
+import { banSchema, can, canLiftBan, channelNotifySchema, canCreateChannel, canManageChannel, canModerate, channelMuteSchema, createChannelSchema, updateChannelSchema } from '@zirzircord/shared';
 import type { Actor, VoiceTokenResponse } from '@zirzircord/shared';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -209,7 +209,11 @@ export async function channelRoutes(app: FastifyInstance) {
 
   app.delete('/channels/:id/bans/:userId', auth, async (req) => {
     const { id, userId } = cidUid.parse(req.params);
-    const { channel } = await loadForModeration(id, req.auth.userId, 'channel.ban');
+    const { channel, actor } = await loadForModeration(id, req.auth.userId, 'channel.ban');
+    const ban = await prisma.channelBan.findUnique({ where: { channelId_userId: { channelId: id, userId } } });
+    if (!ban) return { ok: true };
+    const issuer = await requireMember(channel.sessionId, ban.bannedById).catch(() => null);
+    if (!canLiftBan(actor.actor, req.auth.userId, ban.bannedById, issuer?.actor ?? null)) throw forbidden('Only someone above the moderator who banned them can lift this ban', 'ban_issuer_outranks');
     await prisma.channelBan.deleteMany({ where: { channelId: id, userId } });
     // Give the channel back to the user's sockets that are inside the session.
     const sockets = await app.io.in(rooms.user(userId)).fetchSockets();

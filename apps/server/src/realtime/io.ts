@@ -17,6 +17,7 @@ const MAX_EVENTS_PER_SECOND = 50;
 const ENTER_MAX = 10;
 const ENTER_WINDOW_MS = 10_000;
 const TYPING_INTERVAL_MS = 2_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function createRealtime(httpServer: HttpServer) {
   const io: IO = new Server(httpServer, {
@@ -102,7 +103,7 @@ export function createRealtime(httpServer: HttpServer) {
         while (enterTimes.length && now - enterTimes[0] > ENTER_WINDOW_MS) enterTimes.shift();
         if (enterTimes.length >= ENTER_MAX) throw new HttpError(429, 'rate_limited', 'Too many attempts, slow down');
         enterTimes.push(now);
-        if (typeof sessionId !== 'string') throw new HttpError(400, 'bad_request', 'sessionId required');
+        if (typeof sessionId !== 'string' || !UUID_RE.test(sessionId)) throw new HttpError(400, 'bad_request', 'sessionId required');
         ack({ ok: true, data: await hub.enter(sessionId, userId, socket.data.deviceHash, socket.id) });
       } catch (err) {
         ack(toAckError(err));
@@ -110,8 +111,12 @@ export function createRealtime(httpServer: HttpServer) {
     });
 
     socket.on('session:exit', async (sessionId, ack) => {
+      if (!allow()) return ack?.({ ok: false, error: 'rate_limited', message: 'Slow down' });
       try {
-        await hub.leave(sessionId, userId);
+        // Only real session ids reach the hub (anything else would end up in database filters),
+        // and only for sessions the user is actually in: leaving can close an empty session.
+        if (typeof sessionId !== 'string' || !UUID_RE.test(sessionId)) throw new HttpError(400, 'bad_request', 'sessionId required');
+        if (await hub.isPresent(sessionId, userId)) await hub.leave(sessionId, userId);
         ack?.({ ok: true, data: null });
       } catch (err) {
         ack?.(toAckError(err));
