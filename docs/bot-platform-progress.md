@@ -23,7 +23,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 3 Voice bots | merged | `feat/bots-voice` / #29 | `deadd9a` |
 | 4 Slash commands | merged | `feat/bots-commands` / #30 | `f489900` |
 | 5 Webhooks | merged | `feat/bots-webhooks` / #31 | `e4096c6` |
-| 6 Bot ecosystem | in progress | `feat/bots-ecosystem` | |
+| 6 Bot ecosystem | merged | `feat/bots-ecosystem` / #32 | `a385e18` |
 
 ## Phase notes
 
@@ -193,15 +193,17 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - Tests: `webhooks.test.ts`; server 185/185 at merge.
 - Review (Codex): round 1 — P1 management without channel access, encoded ids bypassing log masking, kick doing nothing; P2 split rate-limit buckets, unbounded GitHub text, cleanup/creation race, webhook roles, webhook-only managers without UI; P3 user:deleted. Round 2 — P2 session cleanup lock order, length after mention neutralisation. All fixed; verification of `59d45ca`: MERGE-OK.
 
-### 6 Bot ecosystem (in progress)
+### 6 Bot ecosystem (#32, merged `a385e18`)
 - Migration `20261208120000_bot_ecosystem` (additive): `SessionBot.installedById`, `SessionBot.disabledCommands`, `BotInvite` (code hash, 7-day expiry).
 - Invites: owner creates/lists/revokes (`/me/bots/:id/invites`), code `zzi_…` shown once; managers look up (`POST /bot-invites/lookup`) and install (`POST /sessions/:id/bots/install`) with chosen scopes ⊆ requested. Installed bots don't need their owner as a member (REST and gateway rules updated); owner/bot bans still remove/refuse them; leaving only removes bots that came in through the owner.
 - Session admin: `PATCH /sessions/:id/bots/:botId` (nickname, disabled commands); disabled commands are hidden and refused. Custom roles on bots work with the `moderation` scope (test: role with message.deleteAny).
 - Web: invite code in bot settings; install form and per-bot nickname/command toggles in session settings.
 - Review round 1 (Codex): P1 queued installs surviving invite revocation, installs restoring removed scopes; P2 owner cleanup deleting a just-installed bot, rapid command toggles, old-server compatibility of the UI, missing enforcement tests. Fixed (invite and Bot rows re-read and locked in the install transaction; installed check under the lock; local toggle state; defaults for missing fields; live tests).
+- Review round 2: MERGE-OK at `93b653b` (no P0/P1); its P2s (install preview bound to the checked code, stale command names) fixed. The last 4-line UI commit (`99387c9`, request counter) was checked by hand: Codex had reached its usage limit.
 - Tests: `bot-ecosystem.test.ts`; server 191/191.
 
 ## Follow-ups (not blocking)
+- Deterministic interleaving tests for install vs invite revocation / scope narrowing / owner cleanup (Faz 6 review P2; the fixes lock and re-read inside one transaction).
 - Caddy/proxy access logs on the server may record full webhook URLs (outside the app); mask or disable query/path logging there when enabling webhooks in production.
 - Mobile app: slash command picker and ephemeral answers (web only for now; mobile users still see bots' public answers).
 - Audio-only listening for bots: publisher-side subscription permissions in the people's clients (old clients wouldn't enforce) or an audio relay. Architecture decision for the user.
