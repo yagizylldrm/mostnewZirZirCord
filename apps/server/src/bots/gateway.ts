@@ -18,11 +18,11 @@ export const botRooms = {
   messages: (sid: string, cid: string) => `bm:${sid}:${cid}`,
   /** Bots with `members.read`. */
   members: (sid: string) => `bmem:${sid}`,
-  /** Bots with `voice.connect`. */
-  voice: (sid: string) => `bv:${sid}`,
+  /** Bots with `voice.connect` that can see this voice channel. */
+  voice: (sid: string, cid: string) => `bv:${sid}:${cid}`,
 };
 
-const sessionPrefixes = (sid: string) => [`bs:${sid}`, `bm:${sid}:`, `bmem:${sid}`, `bv:${sid}`];
+const sessionPrefixes = (sid: string) => [`bs:${sid}`, `bm:${sid}:`, `bmem:${sid}`, `bv:${sid}:`];
 
 /** What one bot may see in one session right now; null = nothing. */
 export async function botSessionAccess(botId: string, sessionId: string): Promise<BotSessionAccess | null> {
@@ -52,7 +52,7 @@ function roomsFor(a: BotSessionAccess): string[] {
   const has = (s: BotScope) => a.scopes.includes(s);
   if (has('messages.read')) for (const c of a.channels) if (c.type === 'TEXT') out.push(botRooms.messages(a.sessionId, c.id));
   if (has('members.read')) out.push(botRooms.members(a.sessionId));
-  if (has('voice.connect')) out.push(botRooms.voice(a.sessionId));
+  if (has('voice.connect')) for (const c of a.channels) if (c.type === 'VOICE') out.push(botRooms.voice(a.sessionId, c.id));
   return out;
 }
 

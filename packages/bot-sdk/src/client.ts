@@ -125,13 +125,33 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
       this.sessions.delete(p.sessionId);
       this.emit('sessionRemove', p);
     });
-    socket.on('bot:error', (p) => this.emit('error', { error: new ZirZirApiError(0, p.error, p.message), fatal: false }));
-    socket.on('disconnect', (reason) => {
-      if (!this.stopped) this.emit('disconnect', { reason });
-    });
-
     return new Promise((resolve, reject) => {
       let first = true;
+      /** The server refused or closed the bot for good: stop, settle connect(), report. */
+      const fail = (error: ZirZirApiError) => {
+        this.destroy();
+        this.report(error, true);
+        if (first) {
+          first = false;
+          reject(error);
+        }
+      };
+      let retry = 0;
+      socket.on('bot:error', (p) => fail(new ZirZirApiError(0, p.error, p.message)));
+      socket.on('connect', () => (retry = 0));
+      socket.on('disconnect', (reason) => {
+        if (this.stopped) return;
+        this.emit('disconnect', { reason });
+        // socket.io doesn't come back by itself after a server-side close: retry with backoff;
+        // a revoked token then fails the handshake and stops the bot.
+        if (reason === 'io server disconnect') {
+          const base = this.options.reconnectDelayMs ?? 1000;
+          const delay = Math.min(this.options.reconnectDelayMaxMs ?? 30_000, base * 2 ** retry++) * (0.5 + Math.random());
+          setTimeout(() => {
+            if (!this.stopped && this.socket === socket) socket.connect();
+          }, delay);
+        }
+      });
       socket.on('bot:ready', (r) => {
         this.user = r.user;
         this.sessions.clear();
@@ -144,15 +164,15 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
       });
       socket.on('connect_error', (err) => {
         if (!FATAL.has(err.message)) return; // socket.io keeps retrying with backoff
-        const error = new ZirZirApiError(401, err.message, `The server refused the bot: ${err.message}`);
-        this.destroy();
-        if (this.listenerCount('error')) this.emit('error', { error, fatal: true });
-        if (first) {
-          first = false;
-          reject(error);
-        }
+        fail(new ZirZirApiError(401, err.message, `The server refused the bot: ${err.message}`));
       });
     });
+  }
+
+  /** 'error' without a listener would throw from inside socket handlers: log instead. */
+  private report(error: Error, fatal: boolean) {
+    if (this.listenerCount('error')) this.emit('error', { error, fatal });
+    else console.error(`[zirzircord-bot] ${fatal ? 'stopped' : 'error'}: ${error.message}`);
   }
 
   /** Closes the connection for good. */

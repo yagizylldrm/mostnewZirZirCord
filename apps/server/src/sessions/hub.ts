@@ -93,7 +93,7 @@ export class SessionHub {
     if (joined) await redis.sadd(K.voice(channelId), userId);
     else await redis.srem(K.voice(channelId), userId);
     const participants = await redis.smembers(K.voice(channelId));
-    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId)]).emit('voice:state', { sessionId, channelId, participants });
+    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId, channelId)]).emit('voice:state', { sessionId, channelId, participants });
     // Leaving clears their mute / deafen icons there.
     if (!joined && (await redis.hdel(K.vflags(channelId), userId))) await this.broadcastFlags(sessionId, channelId);
   }
@@ -150,7 +150,7 @@ export class SessionHub {
     const multi = redis.multi().del(K.voice(channelId));
     if (next.length) multi.sadd(K.voice(channelId), ...next);
     await multi.exec();
-    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId)]).emit('voice:state', { sessionId, channelId, participants: next });
+    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId, channelId)]).emit('voice:state', { sessionId, channelId, participants: next });
     // Drop the icons of anyone who is gone.
     const gone = (await redis.hkeys(K.vflags(channelId))).filter((uid) => !next.includes(uid));
     if (gone.length) {
@@ -168,7 +168,7 @@ export class SessionHub {
     await redis.del(K.voice(channelId), K.screens(channelId), K.vflags(channelId));
     this.io.to(rooms.session(sessionId)).emit('voice:flags', { sessionId, channelId, flags: {} });
     this.io.to(rooms.session(sessionId)).emit('voice:screens', { sessionId, channelId, sharers: [] });
-    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId)]).emit('voice:state', { sessionId, channelId, participants: [] });
+    this.io.to([rooms.session(sessionId), botRooms.voice(sessionId, channelId)]).emit('voice:state', { sessionId, channelId, participants: [] });
   }
 
   // ------------------------------------------------------------- enter/leave

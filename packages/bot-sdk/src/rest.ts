@@ -66,7 +66,21 @@ export class RestClient {
         }
         throw new ZirZirApiError(0, 'network', err instanceof Error ? err.message : 'Network error');
       }
-      if (res.ok) return (await res.json().catch(() => ({}))) as T;
+      if (res.ok) {
+        // An empty body is fine (204 or nothing sent); a broken one is an error, never a fake success.
+        let text: string;
+        try {
+          text = await res.text();
+        } catch (err) {
+          throw new ZirZirApiError(res.status, 'bad_response', `The response was cut off: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!text.trim()) return {} as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch {
+          throw new ZirZirApiError(res.status, 'bad_response', 'The server sent a response that is not valid JSON');
+        }
+      }
       const data = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
       const retryAfter = parseRetryAfter(res.headers.get('retry-after'));
       if ((res.status === 429 || res.status === 503) && attempt < maxRetries) {

@@ -50,6 +50,14 @@ describe('bot SDK (unit)', () => {
     expect(calls).toBe(1);
   });
 
+  it('a broken success body is an error, an empty one is not', async () => {
+    const broken = (async () => new Response('{"message": {"id"', { status: 200 })) as typeof fetch;
+    const rest = new RestClient({ apiUrl: 'http://x', token: 't', clientId: 'bot/test', fetch: broken });
+    expect(((await rest.request('POST', '/a', {}).catch((e: unknown) => e)) as ZirZirApiError).code).toBe('bad_response');
+    const empty = (async () => new Response(null, { status: 204 })) as typeof fetch;
+    expect(await new RestClient({ apiUrl: 'http://x', token: 't', clientId: 'bot/test', fetch: empty }).request('DELETE', '/a')).toEqual({});
+  });
+
   it('refuses something that is not a bot token', () => {
     expect(() => new ZirZirBot({ token: 'abc', apiUrl: 'http://x' })).toThrow();
   });
@@ -93,6 +101,21 @@ describe('bot SDK against the server', () => {
     await removed;
     expect(bot.sessions.size).toBe(0);
     await owner.exit(s.id);
+  });
+
+  it('a third connection is refused and connect() rejects', async () => {
+    const owner = await new Client(base).register('SdkThird');
+    clients.push(owner);
+    const made = await owner.req('POST', '/me/bots', { displayName: validName(`Trd${randomUUID().slice(0, 5)}`), scopes: [] });
+    const mk = () => {
+      const b = new ZirZirBot({ token: made.body.token, apiUrl: base });
+      b.on('error', () => {});
+      bots.push(b);
+      return b;
+    };
+    await mk().connect();
+    await mk().connect();
+    await expect(mk().connect()).rejects.toMatchObject({ code: 'too_many_connections' });
   });
 
   it('a bad token is a fatal error on connect', async () => {

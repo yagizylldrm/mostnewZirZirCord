@@ -5,7 +5,8 @@ import { HttpError } from '../lib/errors';
 import { assertUserActive, verifyAccessToken } from '../auth/tokens';
 import { prisma } from '../lib/db';
 import { type IO, rooms, SessionHub } from '../sessions/hub';
-import { verifyBotToken } from '../bots/auth';
+import { botFailures, verifyBotToken } from '../bots/auth';
+import { clientIp } from '../lib/client-ip';
 import { botRooms, connectBotSocket } from '../bots/gateway';
 import { toPublicUser } from '../lib/serializers';
 
@@ -52,9 +53,15 @@ export function createRealtime(httpServer: HttpServer) {
       if (!verdict.ok && verdict.always) return next(new Error(verdict.code));
       // Bot connections authenticate with a bot token only (and people never with one).
       if (verdict.ok && verdict.bot) {
+        // Wrong tokens count against the IP, like on REST: each guess costs a database read.
+        const ip = clientIp(socket.request.socket.remoteAddress, socket.handshake.headers['x-forwarded-for']);
+        if (botFailures.blocked(ip)) return next(new Error('rate_limited'));
         const raw = socket.handshake.auth?.token;
         const ctx = typeof raw === 'string' ? await verifyBotToken(raw.trim()) : null;
-        if (!ctx?.bot) return next(new Error('unauthorized'));
+        if (!ctx?.bot) {
+          botFailures.hit(ip);
+          return next(new Error('unauthorized'));
+        }
         socket.data.userId = ctx.userId;
         socket.data.deviceHash = ctx.deviceHash;
         socket.data.sessions = new Set();

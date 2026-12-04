@@ -204,6 +204,51 @@ describe('bot gateway', () => {
     await owner.exit(s.id);
   });
 
+  it('voice events only for voice channels the bot may see', async () => {
+    const { owner, s, bot } = await setup('GwVoice', ['voice.connect']);
+    const v1 = (await owner.req('POST', `/sessions/${s.id}/channels`, { type: 'VOICE', name: 'Allowed' })).body.channel;
+    const v2 = (await owner.req('POST', `/sessions/${s.id}/channels`, { type: 'VOICE', name: 'Banned' })).body.channel;
+    const b = await connectBot(bot.token);
+    await b.waitFor('bot:session', (a) => a.channels.some((c: any) => c.id === v2.id)).catch(() => b.waitFor('bot:ready'));
+    expect((await owner.req('POST', `/channels/${v2.id}/bans/${bot.id}`, {})).status).toBe(200);
+    await b.waitFor('bot:session', (a) => !a.channels.some((c: any) => c.id === v2.id));
+    await app.hub.setVoiceParticipant(s.id, v2.id, owner.userId, true);
+    await app.hub.setVoiceParticipant(s.id, v1.id, owner.userId, true);
+    await b.waitFor('voice:state', (p) => p.channelId === v1.id);
+    expect((await b.seen('voice:state')).some((p) => p.channelId === v2.id)).toBe(false);
+    await app.hub.setVoiceParticipant(s.id, v1.id, owner.userId, false);
+    await app.hub.setVoiceParticipant(s.id, v2.id, owner.userId, false);
+    await owner.exit(s.id);
+  });
+
+  it("a write-only bot can't read reactions through REST answers", async () => {
+    const { owner, s, text, bot } = await setup('GwWriteOnly', ['messages.write']);
+    const theirs = await owner.req('POST', `/channels/${text.id}/messages`, { content: 'react to me' });
+    await owner.req('PUT', `/messages/${theirs.body.message.id}/reactions/${encodeURIComponent('🔥')}`);
+    const del = await asBot(bot.token, 'DELETE', `/messages/${theirs.body.message.id}/reactions/${encodeURIComponent('🔥')}`);
+    expect(del.status).toBe(200);
+    expect(del.body).toEqual({ ok: true });
+    const mine = await asBot(bot.token, 'POST', `/channels/${text.id}/messages`, { content: 'mine' });
+    await owner.req('PUT', `/messages/${mine.body.message.id}/reactions/${encodeURIComponent('🔥')}`);
+    const edited = await asBot(bot.token, 'PATCH', `/messages/${mine.body.message.id}`, { content: 'mine, edited' });
+    expect(edited.body.message.reactions).toEqual([]);
+    await owner.exit(s.id);
+  });
+
+  it('wrong bot tokens on the socket are limited per IP', async () => {
+    const ip = `10.66.${Math.floor(Math.random() * 250)}.9`;
+    let last = '';
+    for (let i = 0; i < 22; i++) {
+      const socket = ioc(base, { auth: { token: `zzb_${randomUUID().replace(/-/g, '').padEnd(43, 'b')}`, client: 'bot/test' }, extraHeaders: { 'x-forwarded-for': ip }, transports: ['websocket'], forceNew: true, reconnection: false });
+      last = await new Promise<string>((res) => {
+        socket.once('connect', () => res('connected'));
+        socket.once('connect_error', (e) => res(e.message));
+      });
+      socket.disconnect();
+    }
+    expect(last).toBe('rate_limited');
+  });
+
   it("bots can't send people's events, have at most two connections, and rotation disconnects them", async () => {
     const { owner, s, bot } = await setup('GwLimits', ['messages.read']);
     const a = await connectBot(bot.token);

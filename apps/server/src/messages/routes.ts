@@ -11,7 +11,7 @@ import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spa
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
 import { findMemberActor, requireChannelAccess } from '../sessions/access';
-import { requireBotScope } from '../bots/access';
+import { botScopesIn, requireBotScope } from '../bots/access';
 import { rooms } from '../sessions/hub';
 import { channelTargets } from '../bots/gateway';
 import type { AuthContext } from '../auth/tokens';
@@ -80,6 +80,11 @@ async function copyStickerIntoSession(stickerId: string, userId: string, session
       height: st.height,
     },
   });
+}
+
+/** People always; bots only with `messages.read` (other people's reactions are message content). */
+async function mayRead(auth: AuthContext, sessionId: string) {
+  return auth.kind !== 'bot' || (await botScopesIn(auth, sessionId)).has('messages.read');
 }
 
 export async function messageRoutes(app: FastifyInstance) {
@@ -206,7 +211,7 @@ export async function messageRoutes(app: FastifyInstance) {
     });
     const dto = await toMessageDTO(updated);
     app.io.to(channelTargets(session.id, msg.channelId, rooms.channel(msg.channelId))).emit('message:updated', dto);
-    return { message: dto };
+    return { message: (await mayRead(req.auth, session.id)) ? dto : { ...dto, reactions: [] } };
   });
 
   app.delete('/messages/:id', { ...auth, config: { bot: true } }, async (req) => {
@@ -260,12 +265,14 @@ export async function messageRoutes(app: FastifyInstance) {
       create: { messageId: msg.id, userId: req.auth.userId, emoji },
       update: {},
     });
-    return { reactions: await broadcastReactions(msg.id, msg.channelId, sessionId) };
+    const reactions = await broadcastReactions(msg.id, msg.channelId, sessionId);
+    return (await mayRead(req.auth, sessionId)) ? { reactions } : { ok: true };
   });
 
   app.delete('/messages/:id/reactions/:emoji', { ...auth, config: { bot: true } }, async (req) => {
     const { msg, emoji, sessionId } = await reactionTarget(req.params, req.auth);
     await prisma.reaction.deleteMany({ where: { messageId: msg.id, userId: req.auth.userId, emoji } });
-    return { reactions: await broadcastReactions(msg.id, msg.channelId, sessionId) };
+    const reactions = await broadcastReactions(msg.id, msg.channelId, sessionId);
+    return (await mayRead(req.auth, sessionId)) ? { reactions } : { ok: true };
   });
 }

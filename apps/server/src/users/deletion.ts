@@ -73,6 +73,8 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
     // A bot's token stops working before anything else (and its cached lookup with it).
     await prisma.botToken.deleteMany({ where: { botId: userId } });
     forgetBot(userId);
+    // Live connections go now too, before any cleanup step that could fail.
+    ctx.io.in(botRooms.bot(userId)).disconnectSockets(true);
   }
 
   // 0. A person's bots go with them (tokens, session places and memberships included).
