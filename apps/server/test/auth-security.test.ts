@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../src/lib/db';
 import { redis } from '../src/lib/redis';
+import { hashDevice } from '../src/auth/tokens';
+import { roomService } from '../src/voice/livekit';
 import { Client, startServer, validName } from './helpers';
 
 let app: FastifyInstance;
@@ -186,73 +188,184 @@ describe('sign out other devices', () => {
   });
 });
 
-describe('races with revocation', () => {
-  it('a refresh in flight when the account signs out other devices cannot hand out a surviving token', async () => {
+/** Holds the user's auth lock (the same row lock the server takes) until released. */
+async function holdAuthLock(userId: string) {
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  let locked!: () => void;
+  const isLocked = new Promise<void>((r) => (locked = r));
+  const done = prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE`;
+      locked();
+      await released;
+    },
+    { timeout: 30_000 },
+  );
+  await isLocked;
+  return async () => {
+    release();
+    await done;
+  };
+}
+
+/** Waits until `n` database sessions are waiting for a lock (requests queued behind holdAuthLock). */
+async function waitForLockWaiters(n: number) {
+  for (let i = 0; i < 300; i++) {
+    const r = await prisma.$queryRaw<{ c: bigint }[]>`SELECT count(*)::bigint AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`;
+    if (Number(r[0].c) >= n) return;
+    await new Promise((res) => setTimeout(res, 20));
+  }
+  throw new Error(`expected ${n} queued requests`);
+}
+
+describe('races with revocation (ordered with the auth lock)', () => {
+  it('a refresh queued before "sign out other devices" cannot hand out a surviving token', async () => {
     const a = await registered('RaceRotate');
     const other = await loginAs(a.email);
-    const otherHash = sha256(other.refreshToken);
-    const real = prisma.refreshToken.findUnique.bind(prisma.refreshToken);
-    // Hold the rotation inside its lock for a moment (the re-read has no `select`).
-    const spy = vi.spyOn(prisma.refreshToken, 'findUnique').mockImplementation((async (args: any) => {
-      if (args?.where?.tokenHash === otherHash && !args.select) await new Promise((r) => setTimeout(r, 300));
-      return real(args);
-    }) as any);
-    try {
-      const rotating = refresh(other);
-      await new Promise((r) => setTimeout(r, 50));
-      const revoke = a.req('POST', '/auth/logout-others');
-      const [rot, rev] = await Promise.all([rotating, revoke]);
-      expect(rev.status).toBe(200);
-      if (rot.status === 200) {
-        // It finished first; the revocation that followed must have killed what it got.
-        Object.assign(other, { token: rot.body.accessToken, refreshToken: rot.body.refreshToken });
-      }
-    } finally {
-      spy.mockRestore();
-    }
-    expect((await refresh(other)).status).toBe(401);
-    expect((await other.req('GET', '/me')).status).toBe(401);
+    const release = await holdAuthLock(a.userId);
+    const rotating = refresh(other);
+    await waitForLockWaiters(1);
+    const revoking = a.req('POST', '/auth/logout-others');
+    await waitForLockWaiters(2);
+    await release();
+    const [rot, rev] = await Promise.all([rotating, revoking]);
+    expect(rot.status).toBe(200); // it went first
+    expect(rev.status).toBe(200);
+    expect((await refresh(other, rot.body.refreshToken)).status).toBe(401);
+    expect((await other.req('GET', '/me', undefined)).status).toBe(401);
+  });
+
+  it('a revoked device queued behind a password change cannot then sign the owner out and take over', async () => {
+    const owner = await registered('Owner');
+    const stolen = await loginAs(owner.email);
+    const release = await holdAuthLock(owner.userId);
+    const change = owner.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' });
+    await waitForLockWaiters(1);
+    const takeover = stolen.req('POST', '/auth/logout-others');
+    await waitForLockWaiters(2);
+    await release();
+    const [c, t] = await Promise.all([change, takeover]);
+    expect(c.status).toBe(200);
+    expect(t.status).toBe(401);
+    Object.assign(owner, { token: c.body.accessToken, refreshToken: c.body.refreshToken });
+    expect((await owner.req('GET', '/me')).status).toBe(200);
+    expect((await refresh(owner)).status).toBe(200);
+  });
+
+  it('a token presented from another device while its rotation is queued still revokes the family', async () => {
+    const c = await registered('RaceReplay');
+    const token = c.refreshToken;
+    const release = await holdAuthLock(c.userId);
+    const legit = refresh(c);
+    await waitForLockWaiters(1);
+    const thief = refresh(mk(), token, 'dev-thief-race');
+    await waitForLockWaiters(2);
+    await release();
+    const [l, t] = await Promise.all([legit, thief]);
+    expect(l.status).toBe(200);
+    expect(t.status).toBe(401);
+    expect((await refresh(c, l.body.refreshToken)).status).toBe(401); // the family is gone
+  });
+
+  it('a push registration queued behind a revocation is refused', async () => {
+    const a = await registered('RacePush');
+    const other = await loginAs(a.email);
+    const release = await holdAuthLock(a.userId);
+    const revoking = a.req('POST', '/auth/logout-others');
+    await waitForLockWaiters(1);
+    const registering = other.req('POST', '/push/devices', { platform: 'android', token: 'fcm-token-of-the-other-device' });
+    await waitForLockWaiters(2);
+    await release();
+    const [rev, reg] = await Promise.all([revoking, registering]);
+    expect(rev.status).toBe(200);
+    expect(reg.status).toBe(401);
+    expect(await prisma.pushDevice.count({ where: { userId: a.userId } })).toBe(0);
   });
 
   it('a login checked against the old password cannot finish after the password changed', async () => {
     const a = await registered('RaceLogin');
     let open!: () => void;
     const gate = new Promise<void>((r) => (open = r));
+    let reachedGate!: () => void;
+    const atGate = new Promise<void>((r) => (reachedGate = r));
     const real = prisma.user.findUnique.bind(prisma.user);
     const spy = vi.spyOn(prisma.user, 'findUnique').mockImplementation((async (args: any) => {
       const result = await real(args);
-      if (args?.where?.email === a.email) await gate; // the login read the old hash; hold it here
+      if (args?.where?.email === a.email) {
+        reachedGate(); // the login read the old hash
+        await gate;
+      }
       return result;
     }) as any);
-    let login: Promise<{ status: number }>;
+    let login!: Promise<{ status: number }>;
     try {
       const attacker = mk();
       login = attacker.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: attacker.deviceId });
-      await new Promise((r) => setTimeout(r, 100));
-      spy.mockRestore(); // the password change must read normally
-      const changed = await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' });
-      expect(changed.status).toBe(200);
+      await atGate;
+      spy.mockRestore();
+      expect((await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' })).status).toBe(200);
     } finally {
       spy.mockRestore();
       open();
     }
     expect((await login).status).toBe(401);
   });
+});
 
-  it("signing out other devices removes their push registrations and keeps this device's", async () => {
+describe('revocation side effects', () => {
+  it("removes other devices' push registrations and keeps this device's", async () => {
     const a = await registered('PushRevoke');
     const other = await loginAs(a.email);
-    const { hashDevice } = await import('../src/auth/tokens');
-    const hash = async (d: string) => hashDevice(d);
     await prisma.pushDevice.createMany({
       data: [
-        { userId: a.userId, deviceHash: await hash(a.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/me"}' },
-        { userId: a.userId, deviceHash: await hash(other.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/other"}' },
+        { userId: a.userId, deviceHash: hashDevice(a.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/me"}' },
+        { userId: a.userId, deviceHash: hashDevice(other.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/other"}' },
       ],
     });
     expect((await a.req('POST', '/auth/logout-others')).status).toBe(200);
     const left = await prisma.pushDevice.findMany({ where: { userId: a.userId } });
     expect(left.map((d) => d.token)).toEqual(['{"endpoint":"https://push.example/me"}']);
+  });
+
+  it('ends the account voice connections on both endpoints', async () => {
+    const a = await registered('VoiceRevoke');
+    const s = (await a.req('POST', '/sessions', { name: 'Voice' })).body.session;
+    const spy = vi.spyOn(roomService, 'removeParticipant').mockResolvedValue(undefined as never);
+    try {
+      const r = await a.req('POST', '/auth/logout-others');
+      expect(r.status).toBe(200);
+      expect(spy.mock.calls.some(([room, identity]) => String(room).startsWith(`s_${s.id}_c_`) && identity === a.userId)).toBe(true);
+      spy.mockClear();
+      Object.assign(a, { token: r.body.accessToken, refreshToken: r.body.refreshToken }); // the old pair was revoked too
+      expect((await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' })).status).toBe(200);
+      expect(spy.mock.calls.some(([, identity]) => identity === a.userId)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a failed revocation changes nothing (no new password, other devices still signed in)', async () => {
+    const a = await registered('TxFail');
+    const other = await loginAs(a.email);
+    const spy = vi.spyOn(prisma.pushDevice, 'deleteMany');
+    const realTx = prisma.$transaction.bind(prisma);
+    const txSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((fn: any, opts: any) =>
+      typeof fn === 'function'
+        ? realTx(async (tx: any) => {
+            const out = await fn(tx);
+            throw new Error('simulated commit failure');
+            return out;
+          }, opts)
+        : realTx(fn, opts)) as any);
+    try {
+      expect((await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' })).status).toBe(500);
+    } finally {
+      txSpy.mockRestore();
+      spy.mockRestore();
+    }
+    expect((await refresh(other)).status).toBe(200); // still signed in
+    expect((await mk().req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: 'dev-txfail-01' })).status).toBe(200);
   });
 
   it('logging out with a token another tab already rotated still revokes the family', async () => {

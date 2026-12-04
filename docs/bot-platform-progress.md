@@ -94,6 +94,15 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **Accepted:**
   - The migration rewrites `RefreshToken` once. The table holds only a few thousand rows, so the lock is brief.
   - The rollback exposure through open sockets (documented above).
+- **Codex round 2 (P1×5, P2×4). Fixed:**
+  - The per-user lock is now a **database row lock** (`SELECT … FOR UPDATE` on `User`, held until commit). It can't expire while work is still running, and all writes commit together. This covers sign-in, rotation, family revocation, account-wide revocation, password change and push registration.
+  - `revokeAllSessions` re-checks the caller's own access token under the lock. A device revoked while it waited in the queue can no longer sign the owner out and take over.
+  - The replacement token pair is created in the same transaction as the revocation and password change.
+  - A rotation that finds the token already spent under the lock applies the cross-device rule.
+  - Push registration re-checks the token under the lock.
+  - Post-commit housekeeping (known devices, pruning) is best effort, so it can't fail a successful request.
+  - Clients compare token pairs by issue time (the newest wins): the storage merge on persist, stored-pair adoption, and late refresh answers.
+  - Tests order the races deterministically by holding the same DB lock and counting waiters in `pg_stat_activity`. They also cover a commit failure (nothing changes), voice removal on both endpoints, and the push race. A mutation check confirmed that the takeover test fails without the fix.
 - **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
 
 ## Follow-ups (not blocking)

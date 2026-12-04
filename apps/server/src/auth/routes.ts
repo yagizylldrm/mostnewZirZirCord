@@ -11,7 +11,7 @@ import { createUserWithPublicId } from '../lib/users';
 import { loginKeys, loginSucceeded, refundLoginAttempt, reserveLoginAttempt } from './login-limit';
 import { rooms } from '../sessions/hub';
 import { kickFromSessionVoice } from '../voice/livekit';
-import { findRefreshTokenOwner, hashDevice, isKnownDevice, issueTokens, revokeAllSessions, revokeRefreshToken, rotateRefreshToken, withUserAuthLock } from './tokens';
+import { findRefreshTokenOwner, hashDevice, isKnownDevice, issueTokens, issueTokensForLogin, revokeAllSessions, revokeRefreshToken, rotateRefreshToken } from './tokens';
 
 /** Verified against for unknown emails, so a login takes the same time either way. */
 const DUMMY_HASH = hashPassword('zirzircord-timing-equaliser');
@@ -64,12 +64,7 @@ export async function authRoutes(app: FastifyInstance) {
     if (!user?.passwordHash || !ok) throw unauthorized('Wrong email or password');
     // The password may have changed (and every session been revoked) while we were verifying:
     // issue tokens only if the hash we checked is still the account's, under the auth lock.
-    const verifiedHash = user.passwordHash;
-    const tokens = await withUserAuthLock(user.id, async () => {
-      const current = await prisma.user.findUnique({ where: { id: user.id }, select: { passwordHash: true, deletedAt: true } });
-      if (!current || current.deletedAt || current.passwordHash !== verifiedHash) throw unauthorized('Wrong email or password');
-      return issueTokens(user.id, deviceHash);
-    });
+    const tokens = await issueTokensForLogin(user.id, deviceHash, user.passwordHash);
     await loginSucceeded(keys);
     return { ...tokens, user: toSelfUser(user) };
   });
@@ -116,14 +111,14 @@ export async function authRoutes(app: FastifyInstance) {
     if (!(await verifyPassword(user.passwordHash, body.currentPassword))) throw forbidden('Wrong password', 'wrong_password');
     // New hash and revocation are stored together (and only if nobody changed the password meanwhile).
     const newHash = await hashPassword(body.newPassword);
-    const tokens = await revokeAllSessions(user.id, req.auth.deviceHash, { verifiedHash: user.passwordHash, newHash });
+    const tokens = await revokeAllSessions(user.id, req.auth, { verifiedHash: user.passwordHash, newHash });
     await disconnectOtherDevices(user.id, req.auth.deviceHash);
     return tokens;
   });
 
   /** "Sign out other devices". Returns fresh tokens for this one. */
   app.post('/auth/logout-others', { ...limited, preHandler: app.authenticate }, async (req) => {
-    const tokens = await revokeAllSessions(req.auth.userId, req.auth.deviceHash);
+    const tokens = await revokeAllSessions(req.auth.userId, req.auth);
     await disconnectOtherDevices(req.auth.userId, req.auth.deviceHash);
     return tokens;
   });

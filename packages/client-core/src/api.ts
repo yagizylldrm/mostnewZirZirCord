@@ -63,6 +63,18 @@ export type MediaPurpose = 'avatar' | 'banner' | 'sticker' | 'sessionIcon';
 /** Unauthenticated auth endpoints: a 401 there means wrong credentials, not an expired access token. */
 const PUBLIC_AUTH_PATHS = new Set(['/auth/guest', '/auth/register', '/auth/login', '/auth/refresh', '/auth/logout']);
 
+/** When an access token was issued (ms), 0 if unreadable: newer pairs always win over older ones. */
+function issuedAtOf(token: string | undefined): number {
+  if (!token) return 0;
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof payload.iatms === 'number' ? payload.iatms : typeof payload.iat === 'number' ? payload.iat * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+const newer = (a: AuthTokens | null | undefined, b: AuthTokens | null | undefined) => issuedAtOf(a?.accessToken) > issuedAtOf(b?.accessToken);
+
 /** Whether an access token expires within a minute (or can't be read). */
 function accessTokenExpiring(token: string) {
   try {
@@ -129,6 +141,18 @@ export class ApiClient {
   }
 
   private async persist() {
+    // Other tabs share this storage: keep any account's tokens that a tab saved more recently
+    // than what this tab holds (e.g. a profile update here must not write back an old pair).
+    try {
+      const stored: SavedAccount[] = JSON.parse((await this.storage.get(K_ACCOUNTS)) ?? '[]');
+      for (const acc of this.saved) {
+        const theirs = stored.find((a) => a.user.id === acc.user.id)?.tokens;
+        if (theirs && newer(theirs, acc.tokens)) {
+          acc.tokens = theirs;
+          if (acc.user.id === this.activeId) this.tokens = theirs;
+        }
+      }
+    } catch {}
     await this.storage.set(K_ACCOUNTS, JSON.stringify(this.saved));
     if (this.activeId) await this.storage.set(K_ACTIVE, this.activeId);
     else await this.storage.remove(K_ACTIVE);
@@ -201,7 +225,8 @@ export class ApiClient {
       return false;
     }
     const stored = saved.find((a) => a.user.id === this.activeId)?.tokens;
-    if (!stored || stored.refreshToken === this.tokens.refreshToken) return false;
+    // Only a strictly newer pair (another tab refreshed later); never go back to an older one.
+    if (!stored || !newer(stored, this.tokens)) return false;
     this.tokens = stored;
     const mine = this.saved.find((a) => a.user.id === this.activeId);
     if (mine) mine.tokens = stored;
@@ -231,7 +256,11 @@ export class ApiClient {
             return false;
           }
           if (!res.ok) return false; // network/server hiccup: keep tokens, try later
-          await this.setTokens(await res.json());
+          const fresh: AuthTokens = await res.json();
+          // A newer pair may have arrived meanwhile (password change, sign out other devices):
+          // a late answer from before that must not overwrite it.
+          if (newer(this.tokens, fresh)) return true;
+          await this.setTokens(fresh);
           return true;
         } catch {
           return false;
