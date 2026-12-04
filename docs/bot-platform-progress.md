@@ -18,8 +18,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 0C CI, gitleaks, Actions pinning | merged | `ci/security-0c` / #24 | `11beee7` |
 | 0B Refresh token families, revocation, account security | merged | `fix/security-0b` / #25 | `edfa96e` |
 | 0D Deploy config safety, bot auth base | merged | `fix/security-0d` / #26 | `b6a9c4b` |
-| 1 Bot core | in progress | `feat/bots-core` | |
-| 2 Gateway, REST, SDK | pending | | |
+| 1 Bot core | merged | `feat/bots-core` / #27 | `98cf618` |
+| 2 Gateway, REST, SDK | in progress | `feat/bots-gateway` | |
 | 3 Voice bots | pending | | |
 | 4 Slash commands | pending | | |
 | 5 Webhooks | pending | | |
@@ -131,7 +131,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - `AuthContext.kind` (`'user'` for now).
 - **Environment:** new variable `BOTS_ENABLED` (default `false`). With the new deploy behaviour it is added to the server `.env` without touching other settings.
 
-### 1 Bot core (in progress)
+### 1 Bot core (#27, merged `98cf618`)
 **Data** (migration `20261205120000_bots`, additive only)
 - `User.isBot`; `Session.allowBots` (default `false`), `Session.requireBotApproval` (default `true`).
 - `Bot` (owner, description, requested scopes), `BotToken` (sha256 hash only, `last4`, `lastUsedAt`), `SessionBot` (status `PENDING`/`APPROVED`, requested and granted scopes, approver), `AuditLog`.
@@ -148,10 +148,23 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - UI: BOT badge (web, mobile), Bots tab in user settings, Bots tab in session settings.
 - Audit log rows for create, rotate, delete, grant, remove.
 
-**Tests:** `apps/server/test/bots.test.ts`; server suite 128/128.
+**Tests:** `apps/server/test/bots.test.ts`; server suite 136/136 at merge.
+
+**Review (Codex):** round 1 — P0 bot removal could delete a person's membership; P1 join vs owner-cleanup race; P1 token cache refilled by a lookup overlapping rotation; P2 rate-limit key not normalised, orphan bots on concurrent owner deletion, scope edits not reaching session requests, bot-only managers without UI. Round 2 — P1 direct bot ban not serialised with joins; P1 scope edit overwriting a concurrent revoke; P1 bot settings authorised by comparing with stored values; P2 bot-only manager toggles failing. All fixed; verification of `c0ee3fd`: MERGE-OK.
+
+
+### 2 Gateway, REST, SDK (in progress)
+- Bot sockets authenticate with the bot token (`auth.token`, client `bot/<version>`); a person's token never works there and a bot token never works on a person's connection.
+- Bot sockets never join people's rooms (`s:`, `c:`, `u:`); they get events only through bot rooms (`bs:`, `bm:<session>:<channel>`, `bmem:`, `bv:`) they are in while their effective scopes cover them (`apps/server/src/bots/gateway.ts`). Owner membership and bans are re-checked as on REST.
+- Room changes per bot run one at a time and re-read the database (no stale apply). Refreshed on grant, removal, allowBots, scope edits, channel create/update/delete, channel ban/unban; session close drops the session.
+- Receive-only connection: no handlers, flood disconnect, 2 connections per bot, `bot:error` before closing.
+- REST for bots: message edit/delete/reactions, member list (`members.read`), `/bots/@me/sessions`.
+- SDK `packages/bot-sdk`: typed events, REST helpers, reconnect with backoff, Retry-After, `ZirZirApiError`; example `examples/ping-bot.ts`. Not published.
+- Tests: `bot-gateway.test.ts`, `bot-sdk.test.ts`; server suite 148/148.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).
 - ESLint (separate PR).
+- Deterministic concurrency tests (paused lookups) for token rotation and owner deletion (Faz 1 review P2).
 - Pin the LiveKit server image before Faz 3. The production version must not be changed without approval.
 - Features that stay on `feat/security-patches`, each as its own PR later: Prisma 7, 2FA, password reset, message search, read sync.

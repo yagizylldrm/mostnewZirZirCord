@@ -270,6 +270,22 @@ export interface BotDTO {
 }
 
 /** A bot in a session (managers' view). */
+/** What a bot can see in one session (sent on connect and whenever it changes). */
+export interface BotSessionAccess {
+  sessionId: string;
+  name: string;
+  /** Effective scopes: requested by the owner ∩ granted by the session. */
+  scopes: string[];
+  /** Channels the bot can see (not banned from). */
+  channels: ChannelDTO[];
+}
+
+/** First event on a bot connection. */
+export interface BotReady {
+  user: PublicUser;
+  sessions: BotSessionAccess[];
+}
+
 export interface SessionBotDTO {
   bot: PublicUser;
   ownerId: string;

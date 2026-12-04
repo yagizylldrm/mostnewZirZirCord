@@ -1,0 +1,15 @@
+{
+  "name": "@zirzircord/bot-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Official TypeScript SDK for ZirZirCord bots (workspace only; not published).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p tsconfig.json" },
+  "dependencies": {
+    "@zirzircord/shared": "*",
+    "socket.io-client": "^4.8.4"
+  }
+}

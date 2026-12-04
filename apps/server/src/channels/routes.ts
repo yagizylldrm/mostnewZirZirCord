@@ -9,6 +9,7 @@ import { toChannelDTO, toPublicUser } from '../lib/serializers';
 import { deleteKeys } from '../lib/storage';
 import { findMemberActor, requireChannelAccess, requireMember } from '../sessions/access';
 import { rooms } from '../sessions/hub';
+import { refreshBotAccess, refreshSessionBots } from '../bots/gateway';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
 import { syncRoomSoon } from '../voice/sync';
@@ -54,6 +55,7 @@ export async function channelRoutes(app: FastifyInstance) {
     });
     app.io.in(rooms.session(id)).socketsJoin(rooms.channel(channel.id));
     app.io.to(rooms.session(id)).emit('channel:upsert', toChannelDTO(channel));
+    void refreshSessionBots(app.io, id).catch(() => {});
     return { channel: toChannelDTO(channel) };
   });
 
@@ -86,6 +88,7 @@ export async function channelRoutes(app: FastifyInstance) {
     });
     // Channel bans hide the channel, so only emit to sockets that can see it.
     app.io.to(rooms.channel(id)).emit('channel:upsert', toChannelDTO(updated));
+    void refreshSessionBots(app.io, updated.sessionId).catch(() => {});
     return { channel: toChannelDTO(updated) };
   });
 
@@ -104,6 +107,7 @@ export async function channelRoutes(app: FastifyInstance) {
     }
     await deleteKeys(attachments.flatMap((a) => [a.storageKey, a.thumbnailKey].filter(Boolean) as string[])).catch(() => {});
     app.io.to(rooms.session(channel.sessionId)).emit('channel:deleted', { sessionId: channel.sessionId, channelId: id });
+    void refreshSessionBots(app.io, channel.sessionId).catch(() => {});
     app.io.in(rooms.channel(id)).socketsLeave(rooms.channel(id));
     return { ok: true };
   });
@@ -204,6 +208,7 @@ export async function channelRoutes(app: FastifyInstance) {
     if (channel.type === 'VOICE') await kickFromRoom(roomName(channel.sessionId, id), userId);
     app.io.in(rooms.user(userId)).socketsLeave(rooms.channel(id));
     app.io.to(rooms.user(userId)).emit('channel:removed', { sessionId: channel.sessionId, channelId: id, reason: 'banned' });
+    await refreshBotAccess(app.io, channel.sessionId, userId);
     return { ok: true };
   });
 
@@ -221,6 +226,7 @@ export async function channelRoutes(app: FastifyInstance) {
     const sockets = await app.io.in(rooms.user(userId)).fetchSockets();
     for (const s of sockets) if (s.rooms.has(rooms.session(channel.sessionId))) s.join(rooms.channel(id));
     app.io.to(rooms.user(userId)).emit('channel:upsert', toChannelDTO(channel));
+    await refreshBotAccess(app.io, channel.sessionId, userId);
     return { ok: true };
   });
 }

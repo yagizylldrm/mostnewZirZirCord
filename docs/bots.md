@@ -35,8 +35,48 @@ curl -X POST "$API/sessions/join" \
 ## REST
 All requests send `Authorization: Bot <token>` and `X-ZZ-Client: bot/<version>`. Only routes open to bots answer; others return 403 `bot_forbidden`.
 
-- `GET /bots/@me` — the bot's own profile and scopes.
-- `GET /channels/:id/messages` — needs `messages.read`.
-- `POST /channels/:id/messages` — needs `messages.write`.
+| Route | Needs |
+|---|---|
+| `GET /bots/@me` | — |
+| `GET /bots/@me/sessions` | — (sessions, scopes and channels the bot can see) |
+| `POST /sessions/join` | — |
+| `GET /channels/:id/messages` | `messages.read` |
+| `POST /channels/:id/messages` | `messages.write` |
+| `PATCH /messages/:id` (own) | `messages.write` |
+| `DELETE /messages/:id` | own: `messages.write`; others: `moderation` + role rank |
+| `PUT`/`DELETE /messages/:id/reactions/:emoji` | `messages.write` |
+| `GET /sessions/:id/members` | `members.read` |
 
-Real-time events, the SDK and voice come in later phases (see `docs/bot-platform-progress.md`).
+Rate limits are per token (300 requests a minute overall, 30 messages per 10 s per channel route). A 429 carries `Retry-After`. Invalid tokens are limited per IP.
+
+## Gateway (live events)
+Connect with Socket.IO, `auth: { token: "zzb_…", client: "bot/<version>" }`. A bot may have 2 connections at once. The connection is receive-only: anything the bot sends is ignored, and flooding disconnects it.
+
+| Event | When / needs |
+|---|---|
+| `bot:ready` | once after connecting: `{ user, sessions: [{ sessionId, name, scopes, channels }] }` |
+| `bot:session` | access in a session changed (approved, scopes, channels, name) |
+| `bot:session_removed` | the bot can no longer see that session |
+| `message:new` / `message:updated` / `message:deleted` / `reaction:update` | `messages.read`, channels it isn't banned from |
+| `member:upsert` / `member:removed` / `user:updated` | `members.read` |
+| `voice:state` | `voice.connect` |
+| `bot:error` | the server is closing the connection (e.g. too many connections) |
+
+Bots never receive people-only events (typing, presence, notifications, settings). Access changes apply at once, without reconnecting. Rotating the token or deleting the bot disconnects it.
+
+## SDK
+`packages/bot-sdk` (`@zirzircord/bot-sdk`, in this repository only) wraps both:
+
+```ts
+import { ZirZirBot } from '@zirzircord/bot-sdk';
+
+const bot = new ZirZirBot({ token: process.env.BOT_TOKEN!, apiUrl: 'https://api.example.com' });
+bot.on('messageCreate', async (m) => {
+  if (m.authorId !== bot.user?.id && m.content === '!ping') await bot.reply(m, 'pong');
+});
+await bot.connect();
+```
+
+It reconnects with backoff, retries 429/503 after `Retry-After`, and throws `ZirZirApiError` (`status`, `code`). See `packages/bot-sdk/examples/`.
+
+Voice comes in a later phase (see `docs/bot-platform-progress.md`).

@@ -9,6 +9,7 @@ import { processImage, type MediaKind } from '../lib/media';
 import { toPublicUser, toSelfUser } from '../lib/serializers';
 import { deleteKeys, getObjectBuffer, headObject, presignGet, presignPut, putObject } from '../lib/storage';
 import { rooms } from '../sessions/hub';
+import { botRooms } from '../bots/gateway';
 import { assertUploadQuota } from '../uploads/routes';
 import { deleteUserAccount } from './deletion';
 
@@ -93,7 +94,7 @@ export async function userRoutes(app: FastifyInstance) {
     // Let every session this user belongs to see the new profile.
     const memberships = await prisma.sessionMember.findMany({ where: { userId: user.id }, select: { sessionId: true } });
     const pub = toPublicUser(user);
-    if (memberships.length) app.io.to(memberships.map((m) => rooms.session(m.sessionId))).emit('user:updated', pub);
+    if (memberships.length) app.io.to(memberships.flatMap((m) => [rooms.session(m.sessionId), botRooms.members(m.sessionId)])).emit('user:updated', pub);
     return { user: toSelfUser(user) };
   });
 

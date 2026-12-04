@@ -21,6 +21,8 @@ import { clearAccessCache, requireMember } from '../sessions/access';
 import { rooms } from '../sessions/hub';
 import { deleteUserAccount } from '../users/deletion';
 import { forgetBot, hashBotToken, newBotToken } from './auth';
+import { botAccessAll, botRooms, refreshBotAccess } from './gateway';
+import { requireBotScope } from './access';
 
 const botInclude = { user: true, token: { select: { last4: true } } } as const;
 type BotRow = Awaited<ReturnType<typeof loadOwnBot>>;
@@ -79,7 +81,10 @@ export async function joinSessionAsBot(app: FastifyInstance, session: Session, b
   });
   if (!result.created) return { status: result.status };
   await audit({ sessionId: session.id, actorId: botId, action: approved ? 'bot.joined' : 'bot.requested', targetId: botId, meta: { scopes: owner.scopes } });
-  if (approved) await emitMember(app, session.id, botId);
+  if (approved) {
+    await emitMember(app, session.id, botId);
+    await refreshBotAccess(app.io, session.id, botId);
+  }
   return { status: result.status };
 }
 
@@ -96,7 +101,7 @@ async function withBotOwnerLock<T>(sessionId: string, ownerId: string, fn: (tx: 
 
 async function emitMember(app: FastifyInstance, sessionId: string, userId: string) {
   const m = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId } }, include: memberInclude });
-  if (m) app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+  if (m) app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
 }
 
 /** Takes a bot out of a session (its membership and its approval). Never touches a person. */
@@ -111,8 +116,8 @@ export async function removeBotFromSession(app: FastifyInstance, sessionId: stri
   });
   if (!had) return false;
   clearAccessCache();
-  app.io.in(rooms.user(botId)).socketsLeave(rooms.session(sessionId));
-  app.io.to(rooms.session(sessionId)).emit('member:removed', { sessionId, userId: botId });
+  await refreshBotAccess(app.io, sessionId, botId);
+  app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:removed', { sessionId, userId: botId });
   return true;
 }
 
@@ -189,7 +194,11 @@ export async function botRoutes(app: FastifyInstance) {
       }
     });
     forgetBot(id);
-    if (body.scopes) await audit({ actorId: req.auth.userId, action: 'bot.scopes_changed', targetId: id, meta: { scopes: body.scopes } });
+    if (body.scopes) {
+      await audit({ actorId: req.auth.userId, action: 'bot.scopes_changed', targetId: id, meta: { scopes: body.scopes } });
+      const rows = await prisma.sessionBot.findMany({ where: { botId: id }, select: { sessionId: true } });
+      for (const r of rows) await refreshBotAccess(app.io, r.sessionId, id);
+    }
     return { bot: toBotDTO((await loadOwnBot(req.auth.userId, id))!) };
   });
 
@@ -206,7 +215,7 @@ export async function botRoutes(app: FastifyInstance) {
       await tx.botToken.create({ data: { botId: id, tokenHash: hashBotToken(token), last4: token.slice(-4) } });
     });
     forgetBot(id);
-    app.io.in(rooms.user(id)).disconnectSockets(true);
+    app.io.in([rooms.user(id), botRooms.bot(id)]).disconnectSockets(true);
     await audit({ actorId: req.auth.userId, action: 'bot.token_rotated', targetId: id });
     return { bot: toBotDTO((await loadOwnBot(req.auth.userId, id))!), token };
   });
@@ -233,6 +242,21 @@ export async function botRoutes(app: FastifyInstance) {
       bot: toBotDTO(bot),
       sessions: sessions.map((s) => ({ id: s.session.id, name: s.session.name, status: s.status, grantedScopes: s.session.allowBots ? s.grantedScopes.filter((g) => bot.scopes.includes(g)) : [] })),
     };
+  });
+
+  /** Every session this bot can see right now, with its scopes and channels (same as `bot:ready`). */
+  app.get('/bots/@me/sessions', { ...auth, config: { bot: true } }, async (req) => {
+    if (req.auth.kind !== 'bot') throw forbidden('Bots only', 'bots_only');
+    return { sessions: await botAccessAll(req.auth.userId) };
+  });
+
+  /** Member list for bots with `members.read`. */
+  app.get('/sessions/:id/members', { ...auth, config: { bot: true } }, async (req) => {
+    const { id } = botParam.parse(req.params);
+    await requireMember(id, req.auth.userId);
+    await requireBotScope(req.auth, id, 'members.read');
+    const members = await prisma.sessionMember.findMany({ where: { sessionId: id }, include: memberInclude, orderBy: { firstVisitedAt: 'asc' } });
+    return { members: members.map(toMemberDTO) };
   });
 
   // ------------------------------------------------------------- session managers
@@ -282,6 +306,7 @@ export async function botRoutes(app: FastifyInstance) {
     clearAccessCache();
     await audit({ sessionId: id, actorId: req.auth.userId, action: joinsNow ? 'bot.approved' : 'bot.scopes_granted', targetId: botId, meta: { scopes } });
     if (joinsNow) await emitMember(app, id, botId);
+    await refreshBotAccess(app.io, id, botId);
     return { ok: true };
   });
 

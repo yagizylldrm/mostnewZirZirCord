@@ -69,12 +69,12 @@ describe('bot authentication groundwork (Faz 0D)', () => {
     expect((await call('POST', '/auth/login', { 'x-zz-client': 'bot/1.0.0' }, { email: 'x@y.z', password: 'password1', deviceId: 'dev-12345678' })).status).toBe(403);
   });
 
-  it('bot sockets are refused, whether bots are enabled or not', async () => {
+  it("bot sockets are refused while bots are off, and never accept a person's token", async () => {
     const user = await new Client(base).guest('BotSocket');
     clients.push(user);
     expect(await socketError({ token: user.token, client: 'bot/1.0.0' })).toBe('bots_disabled');
     env.BOTS_ENABLED = true;
-    expect(await socketError({ token: user.token, client: 'bot/1.0.0' })).toBe('bot_auth_unavailable');
+    expect(await socketError({ token: user.token, client: 'bot/1.0.0' })).toBe('unauthorized');
   });
 
   it('an allowed web Origin or an open route does not let a bot client skip its rules', async () => {
