@@ -11,6 +11,9 @@ import { env } from '../env';
  * timeouts are what keep such clients in check.
  */
 const CLIENT_RE = /^(web|desktop|tauri|mobile)\/[\w.+-]{1,32}$/;
+/** Bot clients (SDK). The name alone grants nothing: see checkClient and app.ts. */
+const BOT_CLIENT_RE = /^bot\/[\w.+-]{1,32}$/;
+export const isBotClient = (client: unknown) => typeof client === 'string' && BOT_CLIENT_RE.test(client);
 
 // Exact origins, or patterns like https://zirzircord-*-team.vercel.app ('*' = one DNS label part).
 const corsPatterns = env.CORS_ORIGINS.split(',')
@@ -38,9 +41,18 @@ const SELF_ORIGIN = (() => {
 })();
 export const normalizeOrigin = (origin: string | undefined) => (origin && origin === SELF_ORIGIN ? undefined : origin);
 
-export type ClientVerdict = { ok: true } | { ok: false; code: 'bad_origin' | 'app_required'; message: string };
+export type ClientVerdict =
+  | { ok: true; bot?: true }
+  | { ok: false; code: 'bad_origin' | 'app_required' | 'bots_disabled'; message: string; always?: true };
 
 export function checkClient(rawOrigin: string | undefined, client: unknown): ClientVerdict {
+  // Bots first: an allowed Origin (or anything else) must not let a bot client skip its rules.
+  if (isBotClient(client)) {
+    // Refused even when CLIENT_CHECK is only logging. When enabled, a bot client must still
+    // authenticate with a bot token, and can only use routes open to bots (app.ts).
+    if (!env.BOTS_ENABLED) return { ok: false, code: 'bots_disabled', message: 'Bots are not enabled on this server', always: true };
+    return { ok: true, bot: true };
+  }
   const origin = normalizeOrigin(rawOrigin);
   if (origin && origin !== 'null') {
     // Only our own pages can make a browser send our origin, so that alone is enough

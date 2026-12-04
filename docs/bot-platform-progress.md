@@ -16,8 +16,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 0A Login, socket, moderation security | merged | `fix/security-0a` / #22 | `c14a04c` |
 | Test isolation (follow-up of 0A) | merged | `fix/test-isolation` / #23 | `e464b53` |
 | 0C CI, gitleaks, Actions pinning | merged | `ci/security-0c` / #24 | `11beee7` |
-| 0B Refresh token families, revocation, account security | in progress | `fix/security-0b` | |
-| 0D Deploy config safety, bot auth base | pending | | |
+| 0B Refresh token families, revocation, account security | merged | `fix/security-0b` / #25 | `edfa96e` |
+| 0D Deploy config safety, bot auth base | in progress | `fix/security-0d` | |
 | 1 Bot core | pending | | |
 | 2 Gateway, REST, SDK | pending | | |
 | 3 Voice bots | pending | | |
@@ -63,7 +63,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **CI:** green (checks, mobile, secrets).
 - **Codex:** round 1 found no P0/P1 and one P2: gitleaks didn't scan merge-commit patches. Fixed with `--diff-merges=separate`, and checked with a fixture of a token added only in a merge. The verification round on `864b655` returned MERGE-OK.
 
-### 0B (in progress)
+### 0B (#25, merged `edfa96e`)
 - **Contents:**
   - Refresh token families. A rotated token moves to a new `SpentRefreshToken` table, so it is never kept in `RefreshToken`.
   - A spent token replayed from **another** device, or a live token presented from the wrong device, revokes the whole family.
@@ -110,6 +110,26 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
   - Other tabs on the same device pick up the stored pair before they reconnect.
 - **Follow-up (P2):** serialising the cross-tab storage read-merge-write needs a shared lock (Web Locks on the web; none on React Native). The newest-pair-wins merge narrows the window but doesn't close it. Effect: at worst one tab is signed out. Not a security issue.
 - **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
+
+### 0D (in progress)
+**Deploy safety** (`scripts/deploy-api.mjs`, `scripts/lib/server-env.mjs`)
+- **Default behaviour:** the server's `.env` is kept as it is. Only settings it lacks are added, such as new variables like `BOTS_ENABLED=false`. Settings that differ from `infra/.env.cloud` are listed by name only.
+- **`--update-config`:** replaces the `.env`. It reports changed, added and removed key names.
+- **Every write:** the result is validated first (required keys, URL shapes, CORS origins, `JWT_SECRET` length, enums, no quotes or line breaks). The old file is backed up as `.env.backup-<timestamp>` (mode 600), and the new file is written to a temp file and moved into place.
+- **`docker-compose.yml` / `Caddyfile`:** replaced only if they differ, and then backed up first.
+- Values are never printed.
+- The health check uses the server's own `PUBLIC_API_URL`.
+- Unit tests: `node --test scripts/lib/`, also run by `npm test`.
+
+**Bot auth groundwork**
+- `BOTS_ENABLED` (default `false`, parsed from `'true'`/`'false'`).
+- Client id `bot/<version>`:
+  - refused with 403 `bots_disabled` while bots are off, even when `CLIENT_CHECK=log`;
+  - when bots are on, allowed only on routes with `config.bot: true` (none yet), and a person's token is refused.
+- `Authorization: Bot …` is always 401 until Faz 1.
+- Bot sockets are refused (`bots_disabled` / `bot_auth_unavailable`).
+- `AuthContext.kind` (`'user'` for now).
+- **Environment:** new variable `BOTS_ENABLED` (default `false`). With the new deploy behaviour it is added to the server `.env` without touching other settings.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).

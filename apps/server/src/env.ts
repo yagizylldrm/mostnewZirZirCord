@@ -26,6 +26,14 @@ const schema = z.object({
    * 'log': only log offenders (lets old phone/desktop builds work during a rollout).
    */
   CLIENT_CHECK: z.enum(['enforce', 'log']).default('enforce'),
+  /**
+   * Bot accounts. Off by default: while false, bot clients and bot tokens are refused everywhere
+   * (REST and Socket.IO), whatever CLIENT_CHECK says.
+   */
+  BOTS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   /** GIPHY API key (developers.giphy.com). Without it the GIF picker says GIFs aren't set up. */
   GIPHY_API_KEY: z.string().optional(),
   GIPHY_API_URL: z.string().url().default('https://api.giphy.com'),

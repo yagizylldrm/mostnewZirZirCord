@@ -11,6 +11,8 @@ const ACCESS_TTL = '15m';
 const REFRESH_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60 days
 
 export interface AuthContext {
+  /** 'user' for people; bot accounts (Faz 1) authenticate with bot tokens. */
+  kind: 'user' | 'bot';
   userId: string;
   deviceHash: string;
   /** Access token issue time (ms since epoch). */
@@ -24,7 +26,7 @@ export function hashDevice(deviceId: string): string {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export async function signAccessToken(ctx: Omit<AuthContext, 'issuedAt'>): Promise<string> {
+export async function signAccessToken(ctx: Pick<AuthContext, 'userId' | 'deviceHash'>): Promise<string> {
   // `iatms`: millisecond issue time, so a token minted just before a revocation is refused
   // even within the same second (the standard `iat` only has whole seconds).
   return new SignJWT({ did: ctx.deviceHash, iatms: Date.now() })
@@ -40,7 +42,7 @@ export async function verifyAccessToken(token: string): Promise<AuthContext> {
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
     if (!payload.sub || typeof payload.did !== 'string' || typeof payload.iat !== 'number') throw new Error('bad token');
     const issuedAt = typeof payload.iatms === 'number' ? payload.iatms : payload.iat * 1000;
-    return { userId: payload.sub, deviceHash: payload.did, issuedAt };
+    return { kind: 'user' as const, userId: payload.sub, deviceHash: payload.did, issuedAt };
   } catch {
     throw unauthorized('Session expired, please sign in again');
   }

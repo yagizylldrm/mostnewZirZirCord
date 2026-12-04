@@ -7,7 +7,7 @@ import { authRoutes } from './auth/routes';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
 import { env } from './env';
-import { CLIENT_HEADER, checkClient, corsOriginAllowed, enforceClientCheck } from './lib/client-check';
+import { CLIENT_HEADER, checkClient, corsOriginAllowed, enforceClientCheck, isBotClient } from './lib/client-check';
 import { HttpError, unauthorized } from './lib/errors';
 import { clearAccessCache } from './sessions/access';
 import { gifRoutes } from './gifs/routes';
@@ -41,10 +41,24 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   // Only our apps / website (see lib/client-check.ts). Images used in <img> tags,
   // the health check and LiveKit's signed webhook can't send the app header.
   const OPEN_ROUTES = new Set(['/health', '/webhooks/livekit', '/users/:id/avatar', '/users/:id/banner', '/sessions/:id/icon']);
+  app.decorateRequest('botClient', false);
   app.addHook('onRequest', async (req, reply) => {
-    if (req.method === 'OPTIONS' || OPEN_ROUTES.has(req.routeOptions.url ?? '')) return;
+    if (req.method === 'OPTIONS') return;
+    // Bot tokens arrive with Faz 1; until then the scheme is refused on every route.
+    if (req.headers.authorization?.startsWith('Bot ')) return reply.code(401).send({ error: 'unauthorized', message: 'Bot tokens are not accepted' });
+    // Bot clients follow their own rules on every route, the open ones included.
+    const isBot = isBotClient(req.headers[CLIENT_HEADER]);
+    if (!isBot && OPEN_ROUTES.has(req.routeOptions.url ?? '')) return;
     const verdict = checkClient(req.headers.origin, req.headers[CLIENT_HEADER]);
-    if (verdict.ok) return;
+    if (verdict.ok) {
+      if (verdict.bot) {
+        // Default-deny for bots: only routes marked { config: { bot: true } } (Faz 1+).
+        if (!req.routeOptions.config?.bot) return reply.code(403).send({ error: 'bot_forbidden', message: 'Bots cannot use this endpoint' });
+        req.botClient = true;
+      }
+      return;
+    }
+    if (verdict.always) return reply.code(403).send({ error: verdict.code, message: verdict.message });
     if (!enforceClientCheck()) return void req.log.warn({ origin: req.headers.origin, code: verdict.code }, 'client check failed (log only)');
     return reply.code(403).send({ error: verdict.code, message: verdict.message });
   });
@@ -56,7 +70,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   app.decorateRequest('auth', null as any);
   app.decorate('authenticate', async (req) => {
     const header = req.headers.authorization;
+    // Bot tokens arrive with Faz 1; until then (and whenever BOTS_ENABLED is false) they are refused.
+    if (header?.startsWith('Bot ')) throw unauthorized('Bot tokens are not accepted');
     if (!header?.startsWith('Bearer ')) throw unauthorized();
+    // A bot client must authenticate as a bot, never with a person's token.
+    if (req.botClient) throw unauthorized('Bots must use a bot token');
     req.auth = await verifyAccessToken(header.slice(7));
     await assertUserActive(req.auth.userId, req.auth.issuedAt);
   });
