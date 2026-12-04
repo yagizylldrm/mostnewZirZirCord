@@ -8,19 +8,13 @@ import { redis } from '../lib/redis';
 import { deleteUserAccount } from '../users/deletion';
 import { toSelfUser } from '../lib/serializers';
 import { createUserWithPublicId } from '../lib/users';
+import { loginKeys, loginSucceeded, refundLoginAttempt, reserveLoginAttempt } from './login-limit';
 import { findRefreshTokenOwner, hashDevice, isKnownDevice, issueTokens, revokeRefreshToken, rotateRefreshToken } from './tokens';
 
 /** Verified against for unknown emails, so a login takes the same time either way. */
 const DUMMY_HASH = hashPassword('zirzircord-timing-equaliser');
-/**
- * Failed-login lockout. Counted per (email, IP), so a stranger can't lock someone out of
- * their own account just by knowing the email. A per-email ceiling stops slow guessing
- * spread over many IPs; devices that signed in to the account before skip that ceiling,
- * so such an attack can't lock the owner out either.
- */
-const LOGIN_MAX_FAILURES_PER_IP = 10;
-const LOGIN_MAX_FAILURES_PER_EMAIL = 50;
-const LOGIN_LOCK_SECONDS = 15 * 60;
+/** Stands in for unknown accounts' known-device lookup, so both paths do the same work. */
+const NO_USER = '00000000-0000-0000-0000-000000000000';
 
 export async function authRoutes(app: FastifyInstance) {
   const limited = { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } };
@@ -50,27 +44,23 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/login', limited, async (req): Promise<AuthResponse> => {
     const body = loginSchema.parse(req.body);
     const email = body.email.toLowerCase();
-    const ipKey = `loginfail:${email}:${req.ip}`;
-    const emailKey = `loginfail:${email}`;
+    const keys = loginKeys(email, req.ip);
     const deviceHash = hashDevice(body.deviceId);
-    // Count the attempt *before* checking the password (atomic INCR), so parallel requests
-    // can't all read "under the limit" and get more guesses than allowed.
-    const counts = await redis.multi().incr(ipKey).expire(ipKey, LOGIN_LOCK_SECONDS).incr(emailKey).expire(emailKey, LOGIN_LOCK_SECONDS).exec();
-    const ipAttempts = Number(counts?.[0]?.[1]);
-    const emailAttempts = Number(counts?.[2]?.[1]);
-    // Fail closed: if Redis didn't answer properly, don't fall through to the password check.
-    if (!Number.isFinite(ipAttempts) || !Number.isFinite(emailAttempts)) throw new Error('login attempt counter unavailable');
     const user = await prisma.user.findUnique({ where: { email } });
-    const emailLocked = emailAttempts > LOGIN_MAX_FAILURES_PER_EMAIL && !(user && (await isKnownDevice(user.id, deviceHash)));
-    if (ipAttempts > LOGIN_MAX_FAILURES_PER_IP || emailLocked) {
+    // Devices that signed in to the account before skip the per-email ceiling (never the per-IP one).
+    const knownDevice = await isKnownDevice(user?.id ?? NO_USER, deviceHash);
+    if (!(await reserveLoginAttempt(keys, knownDevice))) {
       throw new HttpError(429, 'too_many_attempts', 'Too many failed attempts. Try again in 15 minutes.');
     }
-    const ok = await verifyPassword(user?.passwordHash ?? (await DUMMY_HASH), body.password);
+    let ok: boolean;
+    try {
+      ok = await verifyPassword(user?.passwordHash ?? (await DUMMY_HASH), body.password);
+    } catch (err) {
+      await refundLoginAttempt(keys); // busy / error: no password was checked
+      throw err;
+    }
     if (!user?.passwordHash || !ok) throw unauthorized('Wrong email or password');
-    // Success clears this IP's counter only. The per-email one keeps counting (a distributed
-    // attack's failures must not be reset by the owner signing in); it expires on its own, and a
-    // known device isn't held back by it anyway.
-    await redis.del(ipKey);
+    await loginSucceeded(keys);
     const tokens = await issueTokens(user.id, deviceHash);
     return { ...tokens, user: toSelfUser(user) };
   });

@@ -299,6 +299,16 @@ describe('leave and moderation races', () => {
     expect(await prisma.session.findUnique({ where: { id: s.id } })).toBeNull();
   });
 
+  it('a grace-expiry leave does nothing if the user reconnected meanwhile', async () => {
+    const owner = await (await mk().guest('Rejoiner')).connect();
+    const s = await createSession(owner);
+    await owner.enter(s.id); // a live connection is registered
+    await app.hub.leave(s.id, owner.userId, { ifIdle: true });
+    expect(await app.hub.isPresent(s.id, owner.userId)).toBe(true);
+    expect(await prisma.session.findUnique({ where: { id: s.id } })).not.toBeNull();
+    await owner.exit(s.id);
+  });
+
   it('rank checks fail closed: a database error while looking up the author or issuer blocks the action', async () => {
     const owner = await (await mk().register('Boss2')).connect();
     const mod = await (await mk().register('Moddy')).connect();

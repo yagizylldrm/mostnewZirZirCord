@@ -6,7 +6,8 @@ import { prisma } from '../src/lib/db';
 import { headObject, putObject } from '../src/lib/storage';
 import { cleanupOfflineGuests } from '../src/users/deletion';
 import { KNOWN_DEVICE_MAX, KNOWN_DEVICE_MAX_AGE_MS, isKnownDevice, rememberDevice } from '../src/auth/tokens';
-import { argonLoad, hashPassword } from '../src/lib/argon';
+import { argonLoad, hashPassword, withArgonSlot } from '../src/lib/argon';
+import { loginKeys } from '../src/auth/login-limit';
 import { redis } from '../src/lib/redis';
 import { Client, sleep, startServer, validName } from './helpers';
 
@@ -262,6 +263,58 @@ describe('security fixes', () => {
     );
     expect(codes.filter((c) => c === 401).length).toBe(10);
     expect(codes.filter((c) => c === 429).length).toBe(5);
+  });
+
+  it('successful logins give their per-email slot back; failures stay counted', async () => {
+    const acc = await registered('Counted');
+    for (let i = 0; i < 3; i++) await mk().req('POST', '/auth/login', { email: acc.email, password: `bad-${i}`, deviceId: 'dev-counted-x' });
+    expect((await mk().req('POST', '/auth/login', { email: acc.email, password: 'password123', deviceId: 'dev-counted-y' })).status).toBe(200);
+    expect(await redis.get(loginKeys(acc.email, 'x').email)).toBe('3');
+  });
+
+  it('blocked requests are not counted and do not push the lock window back', async () => {
+    const acc = await registered('Window');
+    const attacker = mk();
+    for (let i = 0; i < 10; i++) await attacker.req('POST', '/auth/login', { email: acc.email, password: `w-${i}`, deviceId: 'dev-window-1' });
+    const ipKey = loginKeys(acc.email, attacker.ip).ip;
+    expect(await redis.get(ipKey)).toBe('10');
+    const ttlBefore = await redis.pttl(ipKey);
+    await sleep(1100);
+    for (let i = 0; i < 3; i++) {
+      expect((await attacker.req('POST', '/auth/login', { email: acc.email, password: `w2-${i}`, deviceId: 'dev-window-1' })).status).toBe(429);
+    }
+    expect(await redis.get(ipKey)).toBe('10');
+    expect(await redis.pttl(ipKey)).toBeLessThan(ttlBefore); // fixed window: not reset by the blocked attempts
+  });
+
+  it('a login that never reaches the password check (server busy) is not counted', async () => {
+    const acc = await registered('Busy');
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    // Fill both slots and the whole waiting line.
+    const holds = Array.from({ length: 34 }, () => withArgonSlot(() => gate).catch(() => {}));
+    await sleep(20);
+    expect(argonLoad()).toEqual({ active: 2, waiting: 32 });
+    const client = mk();
+    const r = await client.req('POST', '/auth/login', { email: acc.email, password: 'wrong-pass', deviceId: 'dev-busy-001' });
+    expect(r.status).toBe(503);
+    const keys = loginKeys(acc.email, client.ip);
+    expect(Number(await redis.get(keys.ip))).toBe(0);
+    expect(Number(await redis.get(keys.email))).toBe(0);
+    open();
+    await Promise.all(holds);
+    expect(argonLoad()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('a request waiting too long for argon2 leaves the line with a 503', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const holds = [withArgonSlot(() => gate), withArgonSlot(() => gate)];
+    await expect(withArgonSlot(async () => 'never', 50)).rejects.toMatchObject({ statusCode: 503 });
+    expect(argonLoad()).toEqual({ active: 2, waiting: 0 });
+    open();
+    await Promise.all(holds);
+    expect(argonLoad()).toEqual({ active: 0, waiting: 0 });
   });
 
   it('runs at most two argon2 operations at a time', async () => {
