@@ -9,30 +9,30 @@ const short = (s: unknown, n = 100) => {
 };
 
 export function formatGithubEvent(event: string, p: Any): string | null {
-  const repo = p.repository?.full_name ?? 'a repository';
-  const who = p.sender?.login ?? 'someone';
+  const repo = short(p.repository?.full_name ?? 'a repository', 100);
+  const who = short(p.sender?.login ?? 'someone', 40);
   switch (event) {
     case 'ping':
       return null;
     case 'push': {
       const commits: Any[] = Array.isArray(p.commits) ? p.commits : [];
       if (!commits.length) return null;
-      const branch = String(p.ref ?? '').replace(/^refs\/heads\//, '');
+      const branch = short(String(p.ref ?? '').replace(/^refs\/heads\//, ''), 100);
       const lines = commits.slice(0, 5).map((c) => `• ${String(c.id ?? '').slice(0, 7)} ${short(c.message, 80)}`);
       if (commits.length > 5) lines.push(`…and ${commits.length - 5} more`);
       return `**${who}** pushed ${commits.length} commit${commits.length === 1 ? '' : 's'} to ${repo}:${branch}\n${lines.join('\n')}`;
     }
     case 'issues':
       if (!['opened', 'closed', 'reopened'].includes(p.action)) return null;
-      return `**${who}** ${p.action} issue #${p.issue?.number} in ${repo}: ${short(p.issue?.title)}\n${p.issue?.html_url ?? ''}`.trim();
+      return `**${who}** ${p.action} issue #${p.issue?.number} in ${repo}: ${short(p.issue?.title)}\n${short(p.issue?.html_url ?? '', 300)}`.trim();
     case 'pull_request': {
       if (!['opened', 'closed', 'reopened'].includes(p.action)) return null;
       const action = p.action === 'closed' && p.pull_request?.merged ? 'merged' : p.action;
-      return `**${who}** ${action} pull request #${p.pull_request?.number} in ${repo}: ${short(p.pull_request?.title)}\n${p.pull_request?.html_url ?? ''}`.trim();
+      return `**${who}** ${action} pull request #${p.pull_request?.number} in ${repo}: ${short(p.pull_request?.title)}\n${short(p.pull_request?.html_url ?? '', 300)}`.trim();
     }
     case 'release':
       if (p.action !== 'published') return null;
-      return `**${who}** published ${short(p.release?.name || p.release?.tag_name)} in ${repo}\n${p.release?.html_url ?? ''}`.trim();
+      return `**${who}** published ${short(p.release?.name || p.release?.tag_name)} in ${repo}\n${short(p.release?.html_url ?? '', 300)}`.trim();
     case 'star':
       return p.action === 'created' ? `**${who}** starred ${repo}` : null;
     default:

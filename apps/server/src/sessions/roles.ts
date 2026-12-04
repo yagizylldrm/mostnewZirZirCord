@@ -106,6 +106,8 @@ export async function roleRoutes(app: FastifyInstance) {
       throw notFound('Member');
     });
     const unique = [...new Set(roleIds)];
+    // Webhooks stay plain members: no permissions or rank above anyone.
+    if (unique.length && (await prisma.user.findUnique({ where: { id: userId }, select: { isWebhook: true } }))?.isWebhook) throw badRequest("Webhooks can't have roles", 'webhook_roles');
     const valid = await prisma.sessionRole.count({ where: { sessionId: id, id: { in: unique } } });
     if (valid !== unique.length) throw badRequest('Unknown role', 'unknown_role');
     await prisma.$transaction([

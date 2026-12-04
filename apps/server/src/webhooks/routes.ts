@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
+  LIMITS,
   MAX_WEBHOOKS_PER_CHANNEL,
   type WebhookDTO,
   type WebhookSecrets,
@@ -50,6 +51,18 @@ const toWebhookDTO = (w: WebhookRow): WebhookDTO => ({
 
 const webhookUrl = (id: string, secret: string) => `${env.PUBLIC_API_URL.replace(/\/$/, '')}/hooks/${id}/${secret}`;
 
+const EXECUTE_MAX = 30;
+const executions = new Map<string, number[]>();
+function executeAllowed(id: string) {
+  const now = Date.now();
+  const recent = (executions.get(id) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= EXECUTE_MAX) return false;
+  recent.push(now);
+  if (executions.size > 10_000) executions.clear();
+  executions.set(id, recent);
+  return true;
+}
+
 /** Invalid webhook URLs per IP: 30 a minute (guessing costs a database read). */
 const misses = new Map<string, { n: number; start: number }>();
 function missBlocked(ip: string) {
@@ -65,16 +78,30 @@ function missHit(ip: string) {
   } else e.n++;
 }
 
+/** Deletes the accounts of these webhooks inside a transaction (cascades the webhooks and memberships). */
+export async function deleteWebhookAccountsTx(tx: Prisma.TransactionClient, where: Prisma.WebhookWhereInput) {
+  const hooks = await tx.webhook.findMany({ where, select: { userId: true, sessionId: true } });
+  if (hooks.length) await tx.user.deleteMany({ where: { id: { in: hooks.map((h) => h.userId) }, isWebhook: true } });
+  return hooks;
+}
+
 /**
- * Deletes webhooks (and their accounts) of a channel or a whole session. Their messages stay,
- * shown as "Deleted user". Call before the channel/session itself is deleted.
+ * Deletes webhooks (and their accounts). Their messages stay, shown as "Deleted user".
+ * For a channel or session being deleted, use deleteWebhookAccountsTx in the same transaction.
  */
-export async function deleteWebhookAccounts(io: IO, where: { channelId: string } | { sessionId: string }) {
-  const hooks = await prisma.webhook.findMany({ where, select: { userId: true, sessionId: true } });
+export async function deleteWebhookAccounts(io: IO, where: Prisma.WebhookWhereInput) {
+  emitWebhooksRemoved(io, await prisma.$transaction((tx) => deleteWebhookAccountsTx(tx, where)));
+}
+
+/** Tells sessions their webhook accounts are gone. */
+export function emitWebhooksRemoved(io: IO, hooks: { userId: string; sessionId: string }[]) {
   if (!hooks.length) return;
-  await prisma.user.deleteMany({ where: { id: { in: hooks.map((h) => h.userId) }, isWebhook: true } });
   clearAccessCache();
-  for (const h of hooks) io.to([rooms.session(h.sessionId), botRooms.members(h.sessionId)]).emit('member:removed', { sessionId: h.sessionId, userId: h.userId });
+  for (const h of hooks) {
+    const to = [rooms.session(h.sessionId), botRooms.members(h.sessionId)];
+    io.to(to).emit('user:deleted', { sessionId: h.sessionId, userId: h.userId });
+    io.to(to).emit('member:removed', { sessionId: h.sessionId, userId: h.userId });
+  }
 }
 
 export async function webhookRoutes(app: FastifyInstance) {
@@ -93,6 +120,7 @@ export async function webhookRoutes(app: FastifyInstance) {
   async function loadWebhook(id: string, userId: string) {
     const w = await prisma.webhook.findUnique({ where: { id }, include: { user: true } });
     if (!w) throw notFound('Webhook');
+    await requireChannelAccess(w.channelId, userId); // channel-banned managers can't use it either
     await requireManager(w.sessionId, userId);
     return w;
   }
@@ -186,9 +214,7 @@ export async function webhookRoutes(app: FastifyInstance) {
     peopleOnly(req);
     const { id } = idParam.parse(req.params);
     const w = await loadWebhook(id, req.auth.userId);
-    await prisma.user.deleteMany({ where: { id: w.userId, isWebhook: true } }); // cascades the webhook and its membership
-    clearAccessCache();
-    app.io.to([rooms.session(w.sessionId), botRooms.members(w.sessionId)]).emit('member:removed', { sessionId: w.sessionId, userId: w.userId });
+    await deleteWebhookAccounts(app.io, { id: w.id });
     await audit({ sessionId: w.sessionId, actorId: req.auth.userId, action: 'webhook.deleted', targetId: id });
     return { ok: true };
   });
@@ -205,6 +231,8 @@ export async function webhookRoutes(app: FastifyInstance) {
       missHit(req.ip);
       throw notFound('Webhook');
     }
+    // One counter per webhook (its stored id), shared by both URLs, whatever the id's spelling.
+    if (!executeAllowed(w.id)) throw new HttpError(429, 'rate_limited', `At most ${EXECUTE_MAX} posts a minute per webhook`);
     return w;
   }
 
@@ -217,14 +245,12 @@ export async function webhookRoutes(app: FastifyInstance) {
     return message;
   }
 
-  // Per webhook (not per IP): many services share addresses.
-  const executeLimit = { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => `hook:${(req.params as { id?: string }).id ?? ''}` } };
 
   await app.register(async (scope) => {
     // Raw bodies here: the GitHub signature is over the exact bytes.
     scope.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: 256 * 1024 }, (_req, body, done) => done(null, body));
 
-    scope.post('/hooks/:id/:secret', { config: executeLimit }, async (req) => {
+    scope.post('/hooks/:id/:secret', async (req) => {
       const w = await resolveHook(req);
       let parsed: unknown;
       try {
@@ -237,7 +263,7 @@ export async function webhookRoutes(app: FastifyInstance) {
       return { id: message.id };
     });
 
-    scope.post('/hooks/:id/:secret/github', { config: executeLimit }, async (req, reply) => {
+    scope.post('/hooks/:id/:secret/github', async (req, reply) => {
       const w = await resolveHook(req);
       if (!w.signingSecretEnc) throw forbidden('Set a signing secret for this webhook to receive GitHub deliveries', 'signing_required');
       const raw = req.body as Buffer;
@@ -255,7 +281,8 @@ export async function webhookRoutes(app: FastifyInstance) {
       const text = formatGithubEvent(event, payload);
       if (!text) return reply.code(204).send();
       // Text from GitHub is outside content: no mention tokens.
-      await post(w, text.replace(/<@/g, '<​@'));
+      const bounded = text.length > LIMITS.message ? `${text.slice(0, LIMITS.message - 1)}…` : text;
+      await post(w, bounded.replace(/<@/g, '<​@'));
       return { ok: true };
     });
   });

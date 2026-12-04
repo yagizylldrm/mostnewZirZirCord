@@ -152,9 +152,52 @@ describe('webhooks', () => {
     expect(last).toBe(429);
   });
 
+  it('review fixes: channel bans, kicks, roles, one counter per webhook, bounded GitHub text', async () => {
+    const { owner, s, text } = await setup('HookFix');
+    const made = await owner.req('POST', `/channels/${text.id}/webhooks`, { name: 'Fixhook', signing: true });
+    const id: string = made.body.webhook.id;
+    const hookUser: string = made.body.webhook.user.id;
+
+    // A manager banned from the channel can't touch its webhooks.
+    const role = await owner.req('POST', `/sessions/${s.id}/roles`, { name: 'Hooker', permissions: ['session.manageWebhooks'] });
+    const mgr = await person('HookFixMgr');
+    await mgr.req('POST', '/sessions/join', { code: s.code });
+    await owner.req('PUT', `/sessions/${s.id}/members/${mgr.userId}/roles`, { roleIds: [role.body.role.id] });
+    expect((await mgr.req('POST', `/webhooks/${id}/url`)).status).toBe(200);
+    await owner.req('POST', `/channels/${text.id}/bans/${mgr.userId}`, {});
+    expect((await mgr.req('POST', `/webhooks/${id}/url`)).status).toBe(403);
+
+    // Webhooks can't get roles.
+    expect((await owner.req('PUT', `/sessions/${s.id}/members/${hookUser}/roles`, { roleIds: [role.body.role.id] })).body.error).toBe('webhook_roles');
+
+    // One counter per webhook: other spellings of the id and the /github URL share it.
+    const url = (await owner.req('POST', `/webhooks/${id}/url`)).body.url as string;
+    const secret = (await owner.req('POST', `/webhooks/${id}/signing`, { enabled: true })).body.signingSecret as string;
+    // (Empty posts still count: the counter is checked before the body; and they don't hit spam limits.)
+    for (let i = 0; i < 29; i++) expect((await deliver(url, { content: '' })).status).toBe(400);
+    const upper = url.replace(id, id.toUpperCase());
+    expect((await deliver(upper, { content: '' })).status).toBe(400);
+    const raw = JSON.stringify({ action: 'created', repository: { full_name: 'x/y' }, sender: { login: 'z' } });
+    const sig = `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`;
+    expect((await deliver(`${upper}/github`, raw, { 'x-github-event': 'star', 'x-hub-signature-256': sig })).status).toBe(429);
+    await prisma.$executeRawUnsafe('SELECT 1'); // keep the connection warm
+
+    // Kicking a webhook deletes it.
+    expect((await owner.req('POST', `/sessions/${s.id}/kick/${hookUser}`)).status).toBe(200);
+    expect(await prisma.webhook.findUnique({ where: { id } })).toBeNull();
+    await owner.exit(s.id);
+  });
+
+  it('GitHub text is bounded', async () => {
+    const { formatGithubEvent } = await import('../src/webhooks/github');
+    const t = formatGithubEvent('push', { ref: 'refs/heads/' + 'b'.repeat(5000), repository: { full_name: 'r'.repeat(200_000) }, sender: { login: 's'.repeat(5000) }, commits: Array.from({ length: 9 }, () => ({ id: 'abc', message: 'm'.repeat(5000) })) })!;
+    expect(t.length).toBeLessThan(2000);
+  });
+
   it('secrets never appear in logs or at rest', () => {
     const id = randomUUID();
     expect(maskWebhookUrl(`/hooks/${id}/zzw_${'c'.repeat(43)}/github?x=1`)).toBe(`/hooks/${id}/[secret]/github?x=1`);
+    expect(maskWebhookUrl(`/hooks/%61${id.slice(1)}/zzw_${'c'.repeat(43)}`)).toBe(`/hooks/%61${id.slice(1)}/[secret]`);
     const enc = encryptSecret('zzs_topsecret');
     expect(enc).not.toContain('topsecret');
     expect(decryptSecret(enc)).toBe('zzs_topsecret');
