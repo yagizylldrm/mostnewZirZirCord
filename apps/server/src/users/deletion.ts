@@ -1,4 +1,4 @@
-import { forgetActiveUser, forgetKnownDevices } from '../auth/tokens';
+import { forgetActiveUser, forgetKnownDevices, withUserAuthLock } from '../auth/tokens';
 import { forgetBot } from '../bots/auth';
 import { env } from '../env';
 import { prisma } from '../lib/db';
@@ -104,7 +104,18 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
   // 4. The account itself. Cascades tokens, memberships, stickers; messages keep a null author.
   //    Session/channel bans are kept on purpose: their device hashes still block evasion.
   const sessionIds = (await prisma.sessionMember.findMany({ where: { userId }, select: { sessionId: true } })).map((m) => m.sessionId);
-  await prisma.user.delete({ where: { id: userId } });
+  //    Under the owner lock bot creation takes: a bot created after step 0 is found here and
+  //    deleted first, so none is left behind without an owner.
+  for (let attempt = 0; ; attempt++) {
+    const late = await withUserAuthLock(userId, async (tx) => {
+      const left = await tx.bot.findMany({ where: { ownerId: userId }, select: { userId: true } });
+      if (!left.length) await tx.user.delete({ where: { id: userId } });
+      return left;
+    });
+    if (!late.length) break;
+    if (attempt >= 3) throw new Error('account deletion: bots kept appearing');
+    for (const b of late) await deleteUserAccount(ctx, b.userId);
+  }
   forgetActiveUser(userId);
   await forgetKnownDevices(userId).catch(() => {});
   clearAccessCache();

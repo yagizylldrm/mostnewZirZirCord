@@ -109,6 +109,16 @@ describe('bot accounts', () => {
     expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
   });
 
+  it('header spacing does not open new rate-limit buckets; wrong tokens are limited per IP', async () => {
+    const ip = `10.9.${Math.floor(Math.random() * 250)}.1`;
+    let last = 0;
+    for (let i = 0; i < 22; i++) {
+      const res = await fetch(base + '/bots/@me', { headers: { 'x-zz-client': 'bot/test', authorization: `Bot zzb_${randomUUID().replace(/-/g, '').padEnd(43, 'a')}`, 'x-forwarded-for': ip } });
+      last = res.status;
+    }
+    expect(last).toBe(429);
+  });
+
   it('someone else cannot manage my bot', async () => {
     const a = await person('BotOwnerA');
     const b = await person('BotOwnerB');
@@ -225,6 +235,59 @@ describe('bots in sessions', () => {
     expect((await asBot(token, 'GET', '/bots/@me')).status).toBe(401);
     const session = await prisma.session.findUnique({ where: { id: s.id } });
     if (session) expect(session.ownerId).toBe(heir.userId);
+  });
+
+  it('removing a "bot" that is a person does nothing to their membership', async () => {
+    const owner = await person('RmOwner');
+    const { s } = await sessionWithBots(owner);
+    const mod = await person('RmMod');
+    await mod.req('POST', '/sessions/join', { code: s.code });
+    const role = await owner.req('POST', `/sessions/${s.id}/roles`, { name: 'BotMgr', permissions: ['session.manageBots'] });
+    await owner.req('PUT', `/sessions/${s.id}/members/${mod.userId}/roles`, { roleIds: [role.body.role.id] });
+    expect((await mod.req('DELETE', `/sessions/${s.id}/bots/${owner.userId}`)).status).toBe(404);
+    const m = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId: s.id, userId: owner.userId } } });
+    expect(m?.role).toBe('OWNER');
+    await owner.exit(s.id);
+  });
+
+  it('a bot loses access when its owner is no longer a member, even if a cleanup was missed', async () => {
+    const owner = await person('GoneOwner');
+    const { s, text } = await sessionWithBots(owner, { allowBots: true, requireBotApproval: false });
+    const member = await person('GoneParent');
+    await member.req('POST', '/sessions/join', { code: s.code });
+    const { id, token } = await makeBot(member, ['messages.read']);
+    expect((await asBot(token, 'POST', '/sessions/join', { code: s.code })).body.status).toBe('joined');
+    // Simulate the race: the owner's membership disappears without the bot cleanup.
+    await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: s.id, userId: member.userId } } });
+    expect(await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: s.id, botId: id } } })).not.toBeNull();
+    expect((await asBot(token, 'GET', `/channels/${text.id}/messages`)).status).toBe(403);
+    await owner.exit(s.id);
+  });
+
+  it('new scopes reach the session request; grants stay until a manager adds them', async () => {
+    const owner = await person('ReqOwner');
+    const { s } = await sessionWithBots(owner, { allowBots: true, requireBotApproval: false });
+    const { id, token } = await makeBot(owner, ['messages.read']);
+    await asBot(token, 'POST', '/sessions/join', { code: s.code });
+    await owner.req('PATCH', `/me/bots/${id}`, { scopes: ['messages.read', 'messages.write'] });
+    const row = await prisma.sessionBot.findUniqueOrThrow({ where: { sessionId_botId: { sessionId: s.id, botId: id } } });
+    expect(row.requestedScopes).toEqual(['messages.read', 'messages.write']);
+    expect(row.grantedScopes).toEqual(['messages.read']);
+    expect((await owner.req('POST', `/sessions/${s.id}/bots/${id}/grant`, { scopes: ['messages.read', 'messages.write'] })).status).toBe(200);
+    await owner.exit(s.id);
+  });
+
+  it('concurrent joins and owner leaving never leave a bot behind', async () => {
+    const owner = await person('RaceOwner');
+    const { s } = await sessionWithBots(owner, { allowBots: true, requireBotApproval: false });
+    for (let i = 0; i < 3; i++) {
+      const member = await person(`RaceParent${i}`);
+      await member.req('POST', '/sessions/join', { code: s.code });
+      const { id, token } = await makeBot(member, ['messages.read']);
+      await Promise.all([asBot(token, 'POST', '/sessions/join', { code: s.code }), member.req('DELETE', `/me/sessions/${s.id}`)]);
+      expect(await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: s.id, botId: id } } })).toBeNull();
+    }
+    await owner.exit(s.id);
   });
 
   it('the audit log records bot actions without any token', async () => {

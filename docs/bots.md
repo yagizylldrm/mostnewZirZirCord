@@ -26,14 +26,14 @@ A bot's effective scopes in a session are the scopes its owner requested **and**
 
 ```bash
 curl -X POST "$API/sessions/join" \
-  -H "Authorization: Bot $BOT_TOKEN" -H "X-ZirZir-Client: bot/1.0" \
+  -H "Authorization: Bot $BOT_TOKEN" -H "X-ZZ-Client: bot/1.0" \
   -H "Content-Type: application/json" -d '{"code":"ABCD1234"}'
 ```
 
 - With **Require approval** on (the default), the bot waits as `PENDING` until someone with the *Manage bots* permission approves it and grants scopes.
 
 ## REST
-All requests send `Authorization: Bot <token>` and `X-ZirZir-Client: bot/<version>`. Only routes open to bots answer; others return 403 `bot_forbidden`.
+All requests send `Authorization: Bot <token>` and `X-ZZ-Client: bot/<version>`. Only routes open to bots answer; others return 403 `bot_forbidden`.
 
 - `GET /bots/@me` — the bot's own profile and scopes.
 - `GET /channels/:id/messages` — needs `messages.read`.

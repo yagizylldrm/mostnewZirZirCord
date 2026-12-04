@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import { ZodError } from 'zod';
 import { authRoutes } from './auth/routes';
-import { verifyBotToken } from './bots/auth';
+import { BOT_TOKEN_RE, botFailures, hashBotToken, verifyBotToken } from './bots/auth';
 import { botRoutes } from './bots/routes';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
@@ -73,8 +72,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     timeWindow: '1 minute',
     // Bots are limited per token (many bots can share one IP); people per IP.
     keyGenerator: (req) => {
+      // Keyed by the token itself (normalised), so header spelling can't open new buckets;
+      // anything that isn't a well-formed token counts against the IP.
       const h = req.headers.authorization;
-      return h?.startsWith('Bot ') ? `bot:${createHash('sha256').update(h).digest('hex').slice(0, 32)}` : req.ip;
+      const t = h?.startsWith('Bot ') ? h.slice(4).trim() : '';
+      return BOT_TOKEN_RE.test(t) ? `bot:${hashBotToken(t).slice(0, 32)}` : req.ip;
     },
   });
 
@@ -86,8 +88,13 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     const header = req.headers.authorization;
     // Bot tokens arrive with Faz 1; until then (and whenever BOTS_ENABLED is false) they are refused.
     if (header?.startsWith('Bot ')) {
+      // Wrong tokens are limited per IP too: guessing costs a database read each time.
+      if (botFailures.blocked(req.ip)) throw new HttpError(429, 'rate_limited', 'Too many invalid bot tokens, slow down');
       const ctx = await verifyBotToken(header.slice(4).trim());
-      if (!ctx) throw unauthorized('Invalid bot token');
+      if (!ctx) {
+        botFailures.hit(req.ip);
+        throw unauthorized('Invalid bot token');
+      }
       if (!req.routeOptions.config?.bot) throw forbidden('Bots cannot use this endpoint', 'bot_forbidden');
       req.auth = ctx;
       return;

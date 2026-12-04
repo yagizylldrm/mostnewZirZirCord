@@ -13,9 +13,11 @@ type Tab = 'overview' | 'members' | 'roles' | 'bots' | 'bans' | 'channelBans';
 
 export function SessionSettingsModal() {
   const { view, me } = useApp((s) => ({ view: s.sessions[s.activeSessionId!], me: s.me! }));
-  const [tab, setTab] = useState<Tab>('overview');
+  const canEdit = !!view && can(myActor(view, me.id), 'session.editSettings');
+  const [tab, setTab] = useState<Tab>(canEdit ? 'overview' : 'bots');
   if (!view) return null;
-  const tabs: [Tab, string][] = [
+  // Someone who may only manage bots sees just that tab.
+  const tabs: [Tab, string][] = !canEdit ? [['bots', 'Bots']] : [
     ['overview', 'Overview'],
     ['members', 'Members & mods'],
     ...(can(myActor(view, me.id), 'session.manageRoles') ? ([['roles', 'Roles']] as [Tab, string][]) : []),

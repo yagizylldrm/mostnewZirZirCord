@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { Session } from '@prisma/client';
+import type { Prisma, Session } from '@prisma/client';
 import {
   type BotDTO,
   type SessionBotDTO,
@@ -50,24 +50,48 @@ const sessionBotParam = z.object({ id: z.string().uuid(), botId: z.string().uuid
  */
 export async function joinSessionAsBot(app: FastifyInstance, session: Session, botId: string, owner: { ownerId: string; scopes: string[] }) {
   if (!session.allowBots) throw forbidden('This session does not allow bots', 'bots_not_allowed');
-  const banned = await prisma.sessionBan.findFirst({ where: { sessionId: session.id, userId: { in: [owner.ownerId, botId] } }, select: { id: true } });
-  if (banned) throw forbidden('This bot or its owner is banned from this session', 'banned');
-  const ownerMember = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId: session.id, userId: owner.ownerId } } });
-  if (!ownerMember) throw forbidden("The bot's owner must be a member of this session", 'owner_not_member');
-
-  const existing = await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: session.id, botId } } });
-  if (existing) return { status: existing.status === 'APPROVED' ? ('joined' as const) : ('pending' as const) };
-
   const approved = !session.requireBotApproval;
-  await prisma.$transaction(async (tx) => {
+  // Checked and written under the (session, owner) lock that owner cleanup also takes, so a
+  // ban, kick or leave of the owner can't slip between the checks and the insert.
+  const result = await withBotOwnerLock(session.id, owner.ownerId, async (tx) => {
+    const banned = await tx.sessionBan.findFirst({ where: { sessionId: session.id, userId: { in: [owner.ownerId, botId] } }, select: { id: true } });
+    if (banned) throw forbidden('This bot or its owner is banned from this session', 'banned');
+    const ownerMember = await tx.sessionMember.findUnique({ where: { sessionId_userId: { sessionId: session.id, userId: owner.ownerId } }, select: { userId: true } });
+    if (!ownerMember) throw forbidden("The bot's owner must be a member of this session", 'owner_not_member');
+    const existing = await tx.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: session.id, botId } } });
+    if (existing) {
+      // The owner may have asked for more (or less) since: the request follows the bot's scopes,
+      // grants never grow on their own.
+      const requested = owner.scopes;
+      if (existing.requestedScopes.join() !== requested.join()) {
+        await tx.sessionBot.update({
+          where: { sessionId_botId: { sessionId: session.id, botId } },
+          data: { requestedScopes: requested, grantedScopes: existing.grantedScopes.filter((g) => requested.includes(g)) },
+        });
+      }
+      return { status: existing.status === 'APPROVED' ? ('joined' as const) : ('pending' as const), created: false };
+    }
     await tx.sessionBot.create({
       data: { sessionId: session.id, botId, status: approved ? 'APPROVED' : 'PENDING', requestedScopes: owner.scopes, grantedScopes: approved ? owner.scopes : [] },
     });
     if (approved) await tx.sessionMember.create({ data: { sessionId: session.id, userId: botId } });
+    return { status: approved ? ('joined' as const) : ('pending' as const), created: true };
   });
+  if (!result.created) return { status: result.status };
   await audit({ sessionId: session.id, actorId: botId, action: approved ? 'bot.joined' : 'bot.requested', targetId: botId, meta: { scopes: owner.scopes } });
   if (approved) await emitMember(app, session.id, botId);
-  return { status: approved ? ('joined' as const) : ('pending' as const) };
+  return { status: result.status };
+}
+
+/** Serialises a bot joining with the cleanup of its owner's bots in one session. */
+async function withBotOwnerLock<T>(sessionId: string, ownerId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`botowner:${sessionId}:${ownerId}`}))`;
+      return fn(tx);
+    },
+    { maxWait: 10_000, timeout: 15_000 },
+  );
 }
 
 async function emitMember(app: FastifyInstance, sessionId: string, userId: string) {
@@ -75,9 +99,11 @@ async function emitMember(app: FastifyInstance, sessionId: string, userId: strin
   if (m) app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
 }
 
-/** Takes a bot out of a session (its membership and its approval). */
+/** Takes a bot out of a session (its membership and its approval). Never touches a person. */
 export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string) {
   const had = await prisma.$transaction(async (tx) => {
+    const target = await tx.user.findUnique({ where: { id: botId }, select: { isBot: true } });
+    if (!target?.isBot) return false;
     const sb = await tx.sessionBot.deleteMany({ where: { sessionId, botId } });
     const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
     return sb.count + m.count > 0;
@@ -89,9 +115,13 @@ export async function removeBotFromSession(app: FastifyInstance, sessionId: stri
   return true;
 }
 
-/** When a person is banned from, kicked from or leaves a session, their bots go too. */
+/**
+ * When a person is banned from, kicked from or leaves a session, their bots go too. Call it
+ * after the person's membership is gone (or the ban is written): under the same lock as
+ * joins, so a join either finished before (and is removed here) or sees the change and fails.
+ */
 export async function removeOwnersBotsFromSession(app: FastifyInstance, sessionId: string, ownerId: string) {
-  const bots = await prisma.sessionBot.findMany({ where: { sessionId, bot: { ownerId } }, select: { botId: true } });
+  const bots = await withBotOwnerLock(sessionId, ownerId, (tx) => tx.sessionBot.findMany({ where: { sessionId, bot: { ownerId } }, select: { botId: true } }));
   for (const b of bots) {
     await removeBotFromSession(app, sessionId, b.botId);
     await audit({ sessionId, action: 'bot.removed_with_owner', targetId: b.botId, meta: { ownerId } });
@@ -147,6 +177,17 @@ export async function botRoutes(app: FastifyInstance) {
       if (body.displayName !== undefined) await tx.user.update({ where: { id }, data: { displayName: body.displayName } });
       // Scopes the owner adds never extend what sessions already granted (effective = requested ∩ granted).
       await tx.bot.update({ where: { userId: id }, data: { description: body.description, scopes: body.scopes } });
+      if (body.scopes) {
+        // Sessions see the new request; grants shrink with it, additions wait for a manager.
+        const scopes = body.scopes;
+        const rows = await tx.sessionBot.findMany({ where: { botId: id } });
+        for (const r of rows) {
+          await tx.sessionBot.update({
+            where: { sessionId_botId: { sessionId: r.sessionId, botId: id } },
+            data: { requestedScopes: scopes, grantedScopes: r.grantedScopes.filter((g) => (scopes as string[]).includes(g)) },
+          });
+        }
+      }
     });
     forgetBot(id);
     if (body.scopes) await audit({ actorId: req.auth.userId, action: 'bot.scopes_changed', targetId: id, meta: { scopes: body.scopes } });
