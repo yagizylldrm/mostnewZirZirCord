@@ -237,6 +237,47 @@ describe('bots in sessions', () => {
     if (session) expect(session.ownerId).toBe(heir.userId);
   });
 
+  it('bot settings are authorised by the fields sent, not by their current values', async () => {
+    const owner = await person('FieldOwner');
+    const { s } = await sessionWithBots(owner); // allowBots already true
+    const editorRole = await owner.req('POST', `/sessions/${s.id}/roles`, { name: 'Ed', permissions: ['session.editSettings'] });
+    const botRole = await owner.req('POST', `/sessions/${s.id}/roles`, { name: 'BotsOnly', permissions: ['session.manageBots'] });
+    const editor = await person('FieldEditor');
+    const botMgr = await person('FieldBotMgr');
+    for (const p of [editor, botMgr]) await p.req('POST', '/sessions/join', { code: s.code });
+    await owner.req('PUT', `/sessions/${s.id}/members/${editor.userId}/roles`, { roleIds: [editorRole.body.role.id] });
+    await owner.req('PUT', `/sessions/${s.id}/members/${botMgr.userId}/roles`, { roleIds: [botRole.body.role.id] });
+    // Same value as stored: still refused without the bot permission.
+    expect((await editor.req('PATCH', `/sessions/${s.id}`, { allowBots: true })).status).toBe(403);
+    // A bot-only manager can change bot settings, and only those.
+    expect((await botMgr.req('PATCH', `/sessions/${s.id}`, { requireBotApproval: false })).status).toBe(200);
+    expect((await botMgr.req('PATCH', `/sessions/${s.id}`, { name: 'Nope' })).status).toBe(403);
+    expect((await botMgr.req('PATCH', `/sessions/${s.id}`, { allowBots: false, name: 'Nope' })).status).toBe(403);
+    await owner.exit(s.id);
+  });
+
+  it('a banned bot has no access even if its session place survived', async () => {
+    const owner = await person('BanBackstop');
+    const { s, text } = await sessionWithBots(owner, { allowBots: true, requireBotApproval: false });
+    const { id, token } = await makeBot(owner, ['messages.read']);
+    await asBot(token, 'POST', '/sessions/join', { code: s.code });
+    // Simulate a join that slipped past the ban: the ban exists, the place too.
+    await prisma.sessionBan.create({ data: { sessionId: s.id, userId: id, deviceHashes: [], bannedById: owner.userId } });
+    expect((await asBot(token, 'GET', `/channels/${text.id}/messages`)).status).toBe(403);
+    await owner.exit(s.id);
+  });
+
+  it('a grant fails if the request no longer covers it', async () => {
+    const owner = await person('GrantRace');
+    const { s } = await sessionWithBots(owner);
+    const { id, token } = await makeBot(owner, ['messages.read', 'messages.write']);
+    await asBot(token, 'POST', '/sessions/join', { code: s.code });
+    // The owner narrows the bot between the manager loading the list and granting.
+    await prisma.sessionBot.update({ where: { sessionId_botId: { sessionId: s.id, botId: id } }, data: { requestedScopes: ['messages.read'] } });
+    expect((await owner.req('POST', `/sessions/${s.id}/bots/${id}/grant`, { scopes: ['messages.read', 'messages.write'] })).status).toBe(400);
+    await owner.exit(s.id);
+  });
+
   it('removing a "bot" that is a person does nothing to their membership', async () => {
     const owner = await person('RmOwner');
     const { s } = await sessionWithBots(owner);

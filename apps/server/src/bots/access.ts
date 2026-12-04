@@ -18,6 +18,8 @@ export async function botScopesIn(auth: AuthContext, sessionId: string): Promise
   // Backstop for owner cleanup: nothing while the owner isn't a member of the session.
   const owner = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId: auth.bot.ownerId } }, select: { userId: true } });
   if (!owner) return new Set();
+  const banned = await prisma.sessionBan.findFirst({ where: { sessionId, userId: { in: [auth.userId, auth.bot.ownerId] } }, select: { id: true } });
+  if (banned) return new Set();
   const requested = new Set(auth.bot.scopes);
   return new Set(sb.grantedScopes.filter((s) => requested.has(s)));
 }

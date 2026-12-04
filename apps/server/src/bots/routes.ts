@@ -101,9 +101,10 @@ async function emitMember(app: FastifyInstance, sessionId: string, userId: strin
 
 /** Takes a bot out of a session (its membership and its approval). Never touches a person. */
 export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string) {
-  const had = await prisma.$transaction(async (tx) => {
-    const target = await tx.user.findUnique({ where: { id: botId }, select: { isBot: true } });
-    if (!target?.isBot) return false;
+  const bot = await prisma.bot.findUnique({ where: { userId: botId }, select: { ownerId: true } });
+  if (!bot) return false; // only bots; a person's membership is never touched here
+  // Same lock as joining: a join that already checked bans can't insert after this removal.
+  const had = await withBotOwnerLock(sessionId, bot.ownerId, async (tx) => {
     const sb = await tx.sessionBot.deleteMany({ where: { sessionId, botId } });
     const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
     return sb.count + m.count > 0;
@@ -179,14 +180,12 @@ export async function botRoutes(app: FastifyInstance) {
       await tx.bot.update({ where: { userId: id }, data: { description: body.description, scopes: body.scopes } });
       if (body.scopes) {
         // Sessions see the new request; grants shrink with it, additions wait for a manager.
-        const scopes = body.scopes;
-        const rows = await tx.sessionBot.findMany({ where: { botId: id } });
-        for (const r of rows) {
-          await tx.sessionBot.update({
-            where: { sessionId_botId: { sessionId: r.sessionId, botId: id } },
-            data: { requestedScopes: scopes, grantedScopes: r.grantedScopes.filter((g) => (scopes as string[]).includes(g)) },
-          });
-        }
+        // One statement against the current rows: a grant changed meanwhile is never overwritten.
+        await tx.$executeRaw`
+          UPDATE "SessionBot"
+             SET "requestedScopes" = ${body.scopes}::text[],
+                 "grantedScopes" = ARRAY(SELECT g FROM unnest("grantedScopes") AS g WHERE g = ANY(${body.scopes}::text[]))
+           WHERE "botId" = ${id}::uuid`;
       }
     });
     forgetBot(id);
@@ -272,7 +271,12 @@ export async function botRoutes(app: FastifyInstance) {
     if (outside.length) throw badRequest(`Only scopes the bot asked for can be granted (not ${outside.join(', ')})`, 'scope_not_requested');
     const joinsNow = sb.status === 'PENDING';
     await prisma.$transaction(async (tx) => {
-      await tx.sessionBot.update({ where: { sessionId_botId: { sessionId: id, botId } }, data: { status: 'APPROVED', grantedScopes: scopes, approvedById: req.auth.userId } });
+      // Written only if the request still covers these scopes (the owner may have narrowed it).
+      const done = await tx.sessionBot.updateMany({
+        where: { sessionId: id, botId, requestedScopes: { hasEvery: scopes } },
+        data: { status: 'APPROVED', grantedScopes: scopes, approvedById: req.auth.userId },
+      });
+      if (!done.count) throw conflict('The bot changed what it asks for; reload and try again', 'scope_changed');
       if (joinsNow) await tx.sessionMember.upsert({ where: { sessionId_userId: { sessionId: id, userId: botId } }, create: { sessionId: id, userId: botId }, update: {} });
     });
     clearAccessCache();

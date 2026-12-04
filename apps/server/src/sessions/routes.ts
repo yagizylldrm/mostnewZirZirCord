@@ -170,9 +170,13 @@ export async function sessionRoutes(app: FastifyInstance) {
   app.patch('/sessions/:id', auth, async (req) => {
     const { id } = sid.parse(req.params);
     const body = updateSessionSchema.parse(req.body);
-    const m = await requirePermission(id, req.auth.userId, 'session.editSettings');
-    const botSettings = (body.allowBots !== undefined && body.allowBots !== m.session.allowBots) || (body.requireBotApproval !== undefined && body.requireBotApproval !== m.session.requireBotApproval);
-    if (botSettings && !can(m.actor, 'session.manageBots')) throw forbidden('Managing bots needs the "Add, approve and remove bots" permission');
+    const m = await requireMember(id, req.auth.userId);
+    // Bot settings need the bot permission and nothing else; every other field needs edit
+    // rights. Both are decided by which fields are sent, never by comparing with stored values.
+    const botFields = body.allowBots !== undefined || body.requireBotApproval !== undefined;
+    const otherFields = Object.entries(body).some(([k, v]) => v !== undefined && k !== 'allowBots' && k !== 'requireBotApproval');
+    if (botFields && !can(m.actor, 'session.manageBots')) throw forbidden('Managing bots needs the "Add, approve and remove bots" permission');
+    if ((otherFields || !botFields) && !can(m.actor, 'session.editSettings')) throw forbidden();
     if (body.gifRating !== undefined && body.gifRating !== m.session.gifRating && !can(m.actor, 'session.gifRating')) {
       throw forbidden('Only the owner can change the GIF rating');
     }
