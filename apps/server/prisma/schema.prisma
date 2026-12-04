@@ -385,8 +385,22 @@ model Bot {
   owner       User     @relation("BotOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   token       BotToken?
   sessions    SessionBot[]
+  commands    BotCommand[]
 
   @@index([ownerId])
+}
+
+/// A slash command a bot registered (replaced as a whole list by the bot).
+model BotCommand {
+  botId       String   @db.Uuid
+  name        String
+  description String
+  /// [{ name, description, type, required }]
+  options     Json     @default("[]")
+  createdAt   DateTime @default(now())
+  bot         Bot      @relation(fields: [botId], references: [userId], onDelete: Cascade)
+
+  @@id([botId, name])
 }
 
 /// A bot's API token, stored only as a SHA-256 hash (it has 32 random bytes, so no slow hash is needed).

@@ -229,3 +229,44 @@ export const updateBotSchema = z.object({
 
 /** Granting scopes to a bot in a session (a subset of what it requested). */
 export const grantBotSchema = z.object({ scopes: botScopes });
+
+// ------------------------------------------------------------------ bot slash commands
+
+export const BOT_COMMAND_OPTION_TYPES = ['string', 'integer', 'boolean', 'user'] as const;
+export const MAX_BOT_COMMANDS = 25;
+export const MAX_COMMAND_OPTIONS = 10;
+const commandName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, 'Lowercase letters, digits, - and _ (max 32)');
+
+export const botCommandOptionSchema = z.object({
+  name: commandName,
+  description: z.string().trim().min(1).max(100),
+  type: z.enum(BOT_COMMAND_OPTION_TYPES),
+  required: z.boolean().default(false),
+});
+
+export const botCommandSchema = z
+  .object({
+    name: commandName,
+    description: z.string().trim().min(1).max(100),
+    options: z.array(botCommandOptionSchema).max(MAX_COMMAND_OPTIONS).default([]),
+  })
+  .refine((c) => new Set(c.options.map((o) => o.name)).size === c.options.length, { message: 'Option names must be unique' })
+  .refine((c) => c.options.every((o, i) => o.required || c.options.slice(i + 1).every((p) => !p.required)), { message: 'Required options come first' });
+
+/** A bot replaces its whole command list at once. */
+export const setBotCommandsSchema = z
+  .object({ commands: z.array(botCommandSchema).max(MAX_BOT_COMMANDS) })
+  .refine((b) => new Set(b.commands.map((c) => c.name)).size === b.commands.length, { message: 'Command names must be unique' });
+
+/** A person running a bot's command in a text channel. Values are checked against the command. */
+export const invokeCommandSchema = z.object({
+  botId: z.string().uuid(),
+  name: commandName,
+  options: z.record(z.string(), z.union([z.string().max(1000), z.number(), z.boolean()])).default({}),
+});
+
+/** A bot answering an invocation: a message in the channel, or (ephemeral) only to the person who ran it. */
+export const interactionRespondSchema = z.object({
+  content: z.string().trim().min(1).max(LIMITS.message),
+  ephemeral: z.boolean().default(false),
+});

@@ -404,6 +404,24 @@ export class ZirZirClient {
       this.upsertMessage(m);
     });
     socket.on('message:updated', (m) => this.upsertMessage(m, true));
+    // A bot's answer only I see: shown in the channel like a message, never stored.
+    socket.on('command:response', (r) =>
+      this.upsertMessage({
+        id: `eph-${r.interactionId}-${Date.now()}`,
+        channelId: r.channelId,
+        authorId: r.bot.id,
+        content: r.content,
+        replyToId: null,
+        mentions: [],
+        mentionsEveryone: false,
+        attachments: [],
+        reactions: [],
+        gif: null,
+        createdAt: new Date().toISOString(),
+        editedAt: null,
+        ephemeral: true,
+      }),
+    );
     // The server decided I should hear about this (my levels, mutes…). This device shows it unless
     // I'm looking at that channel right now, or this app said it can't (mobile in the background → push).
     socket.on('notify', (n) => {

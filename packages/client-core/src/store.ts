@@ -40,6 +40,8 @@ export interface LocalMessage extends MessageDTO {
   failed?: boolean;
   /** Files being uploaded with an optimistic message (shown as placeholders). */
   localFiles?: { filename: string; kind: string }[];
+  /** A bot's answer only this person sees (never stored on the server, gone after a reload). */
+  ephemeral?: boolean;
 }
 
 export interface ChannelMessages {

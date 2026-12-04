@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { io, type Socket } from 'socket.io-client';
 import type {
+  BotCommandDTO,
   BotDTO,
+  CommandInvocation,
   BotReady,
   BotSessionAccess,
   ChannelDTO,
@@ -48,6 +50,8 @@ export interface BotEvents {
   userUpdate: [PublicUser];
   /** Needs `voice.connect`. */
   voiceState: [{ sessionId: string; channelId: string; participants: string[] }];
+  /** Someone ran one of the bot's commands. Answer with `interaction.reply()` within 15 minutes. */
+  commandInvoke: [Interaction];
   /** Lost the connection; it reconnects by itself unless `fatal`. */
   disconnect: [{ reason: string }];
   /** Something went wrong. `fatal` = the bot stopped (bad token, bots disabled). */
@@ -117,6 +121,7 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
     for (const [server, sdk] of Object.entries(EVENT_MAP)) {
       socket.on(server as 'message:new', (payload: unknown) => this.emit(sdk as 'messageCreate', payload as MessageDTO));
     }
+    socket.on('command:invoke', (inv) => this.emit('commandInvoke', new Interaction(this, inv)));
     socket.on('bot:session', (a) => {
       this.sessions.set(a.sessionId, a);
       this.emit('sessionUpdate', a);
@@ -256,8 +261,50 @@ export class ZirZirBot extends EventEmitter<BotEvents> {
     return r.reactions ?? [];
   }
 
+  /** Replaces the bot's slash commands (at most 25). People see them where the bot works. */
+  async setCommands(commands: BotCommandDTO[]) {
+    return (await this.rest.request<{ commands: BotCommandDTO[] }>('PUT', '/bots/@me/commands', { commands })).commands;
+  }
+
+  async commands() {
+    return (await this.rest.request<{ commands: BotCommandDTO[] }>('GET', '/bots/@me/commands')).commands;
+  }
+
   /** Needs `members.read`. */
   async members(sessionId: string) {
     return (await this.rest.request<{ members: MemberDTO[] }>('GET', `/sessions/${encodeURIComponent(sessionId)}/members`)).members;
+  }
+}
+
+/** One run of a bot command. */
+export class Interaction implements CommandInvocation {
+  readonly interactionId: string;
+  readonly sessionId: string;
+  readonly channelId: string;
+  readonly user: PublicUser;
+  readonly name: string;
+  readonly options: Record<string, string | number | boolean>;
+  readonly expiresAt: string;
+
+  constructor(
+    private readonly bot: ZirZirBot,
+    inv: CommandInvocation,
+  ) {
+    this.interactionId = inv.interactionId;
+    this.sessionId = inv.sessionId;
+    this.channelId = inv.channelId;
+    this.user = inv.user;
+    this.name = inv.name;
+    this.options = inv.options;
+    this.expiresAt = inv.expiresAt;
+  }
+
+  /**
+   * Answers: a message in the channel (needs `messages.write`), or with `ephemeral` only to the
+   * person who ran the command. Up to 5 answers per run.
+   */
+  async reply(content: string, opts: { ephemeral?: boolean } = {}): Promise<MessageDTO | null> {
+    const r = await this.bot.rest.request<{ message?: MessageDTO }>('POST', `/interactions/${encodeURIComponent(this.interactionId)}/respond`, { content, ephemeral: !!opts.ephemeral });
+    return r.message ?? null;
   }
 }

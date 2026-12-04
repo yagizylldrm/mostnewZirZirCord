@@ -270,6 +270,45 @@ export interface BotDTO {
 }
 
 /** A bot in a session (managers' view). */
+export interface BotCommandOptionDTO {
+  name: string;
+  description: string;
+  type: 'string' | 'integer' | 'boolean' | 'user';
+  required: boolean;
+}
+
+export interface BotCommandDTO {
+  name: string;
+  description: string;
+  options: BotCommandOptionDTO[];
+}
+
+/** A command people can run in a session: which bot it belongs to. */
+export interface SessionCommandDTO extends BotCommandDTO {
+  bot: PublicUser;
+}
+
+/** Sent to a bot when someone runs one of its commands. */
+export interface CommandInvocation {
+  interactionId: string;
+  sessionId: string;
+  channelId: string;
+  /** Who ran it. */
+  user: PublicUser;
+  name: string;
+  options: Record<string, string | number | boolean>;
+  /** Respond within this time (ISO). */
+  expiresAt: string;
+}
+
+/** An ephemeral answer, shown only to the person who ran the command. */
+export interface CommandResponse {
+  interactionId: string;
+  channelId: string;
+  bot: PublicUser;
+  content: string;
+}
+
 /** What a bot can see in one session (sent on connect and whenever it changes). */
 export interface BotSessionAccess {
   sessionId: string;

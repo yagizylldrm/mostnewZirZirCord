@@ -82,6 +82,29 @@ async function copyStickerIntoSession(stickerId: string, userId: string, session
   });
 }
 
+/**
+ * Posts a plain text message as `authorId` (used for bot command answers): same mention rules,
+ * spam limits, broadcast and notifications as the normal send route.
+ */
+export async function postTextMessage(
+  app: FastifyInstance,
+  opts: { access: Awaited<ReturnType<typeof requireChannelAccess>>; authorId: string; content: string; replyToId?: string },
+) {
+  const { channel, session, member, actor } = opts.access;
+  if (channel.type !== 'TEXT') throw badRequest('Not a text channel');
+  if (session.state !== 'ACTIVE') throw forbidden('Session is not active');
+  assertNotTimedOut(member);
+  await hitMessageLimit(app.io, session.id, opts.authorId);
+  const resolved = await resolveMentions(opts.content, session.id, actor, session);
+  const msg = await prisma.message.create({
+    data: { channelId: channel.id, authorId: opts.authorId, content: resolved.content, mentions: resolved.mentions, mentionsEveryone: resolved.mentionsEveryone, replyToId: opts.replyToId },
+  });
+  const dto = await toMessageDTO({ ...msg, attachments: [] });
+  app.io.to(channelTargets(session.id, channel.id, rooms.channel(channel.id))).emit('message:new', dto);
+  void notifyNewMessage(app.io, dto, session, channel).catch(() => {});
+  return dto;
+}
+
 /** People always; bots only with `messages.read` (other people's reactions are message content). */
 async function mayRead(auth: AuthContext, sessionId: string) {
   return auth.kind !== 'bot' || (await botScopesIn(auth, sessionId)).has('messages.read');

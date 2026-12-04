@@ -1,4 +1,4 @@
-import { LIMITS, canMentionEveryone, mentionToken, parseFormat } from '@zirzircord/shared';
+import { LIMITS, canMentionEveryone, mentionToken, parseCommandArgs, parseFormat, splitCommandLine, type SessionCommandDTO } from '@zirzircord/shared';
 import { listedMembers, memberName, type OutgoingFile, myActor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { FileText, Mic, PlusCircle, Send, Smile, Square, Sticker, Trash2, X } from 'lucide-react';
@@ -85,6 +85,40 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
     }
     return out;
   };
+  // Slash commands of the session's bots: loaded when a line starts with "/", refreshed after a minute.
+  const [commands, setCommands] = useState<{ list: SessionCommandDTO[]; at: number } | null>(null);
+  const [cmdIndex, setCmdIndex] = useState(0);
+  const chosenBot = useRef(new Map<string, string>());
+  useEffect(() => setCommands(null), [p.sessionId]);
+  const loadCommands = () => {
+    if (commands && Date.now() - commands.at < 60_000) return;
+    setCommands({ list: commands?.list ?? [], at: Date.now() });
+    zz.api.sessionCommands(p.sessionId).then(
+      (list) => setCommands({ list, at: Date.now() }),
+      () => setCommands(null),
+    );
+  };
+  const cmdQuery = /^\/([a-z0-9_-]*)$/.exec(text)?.[1];
+  const cmdSuggestions = cmdQuery !== undefined && commands ? commands.list.filter((c) => c.name.startsWith(cmdQuery)).slice(0, 8) : [];
+  const pickCommand = (i: number) => {
+    const c = cmdSuggestions[i];
+    if (!c) return;
+    chosenBot.current.set(c.name, c.bot.id);
+    pendingCaret.current = c.name.length + 2;
+    setText(`/${c.name} `);
+    setCmdIndex(0);
+  };
+  /** "/name args" for a known command → run it; anything else is a normal message. */
+  const runCommandLine = (line: string) => {
+    const parts = splitCommandLine(line);
+    if (!parts || !commands) return false;
+    const matches = commands.list.filter((c) => c.name === parts.name);
+    if (!matches.length) return false;
+    const cmd = matches.find((c) => c.bot.id === chosenBot.current.get(parts.name)) ?? matches[0];
+    setText('');
+    void zz.attempt(() => zz.api.runCommand(p.channelId, { botId: cmd.bot.id, name: cmd.name, options: parseCommandArgs(parts.rest, cmd.options) }));
+    return true;
+  };
   const onEmoji = useCallback((emoji: string) => insertAtCaret(emoji), [insertAtCaret]);
   const closePanel = useCallback(() => setPanel(null), []);
   const [, force] = useState(0);
@@ -104,6 +138,7 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   };
 
   const send = async (extra: OutgoingFile[] = []) => {
+    if (!files.length && !extra.length && text.startsWith('/') && runCommandLine(text)) return;
     const content = toTokens(text.trim());
     const all = [...files, ...extra];
     if (!content && all.length === 0) return;
@@ -173,6 +208,28 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
           </div>
         </div>
       ))}
+      {cmdSuggestions.length > 0 && (
+        <div className="mb-2 overflow-hidden rounded-lg bg-elev py-1 shadow-xl">
+          <div className="px-3 py-1 text-[11px] font-bold tracking-wide text-muted uppercase">Commands</div>
+          {cmdSuggestions.map((c, i) => (
+            <button
+              key={`${c.bot.id}/${c.name}`}
+              onMouseDown={(e) => (e.preventDefault(), pickCommand(i))}
+              className={cx('flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm', i === cmdIndex ? 'bg-hover text-fg' : 'text-muted')}
+            >
+              <span className="font-semibold text-fg">/{c.name}</span>
+              {c.options.map((o) => (
+                <span key={o.name} className="rounded bg-side px-1 text-[11px]">
+                  {o.name}
+                  {o.required ? '' : '?'}
+                </span>
+              ))}
+              <span className="min-w-0 flex-1 truncate">{c.description}</span>
+              <span className="shrink-0 text-xs text-faint">{c.bot.displayName}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {suggest && suggestions.length > 0 && (
         <div className="mb-2 overflow-hidden rounded-lg bg-elev py-1 shadow-xl">
           <div className="px-3 py-1 text-[11px] font-bold tracking-wide text-muted uppercase">Mention</div>
@@ -259,10 +316,25 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
               onPaste={onPaste}
               onChange={(e) => {
                 setText(e.target.value);
+                if (e.target.value.startsWith('/')) loadCommands();
+                setCmdIndex(0);
                 updateSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
                 zz.sendTyping(p.channelId);
               }}
               onKeyDown={(e) => {
+                if (cmdSuggestions.length) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const d = e.key === 'ArrowDown' ? 1 : -1;
+                    setCmdIndex((cmdIndex + d + cmdSuggestions.length) % cmdSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && cmdQuery !== cmdSuggestions[cmdIndex]?.name)) {
+                    e.preventDefault();
+                    pickCommand(cmdIndex);
+                    return;
+                  }
+                }
                 if (suggest && suggestions.length) {
                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault();
