@@ -5,6 +5,10 @@ import { HttpError } from '../lib/errors';
 import { assertUserActive, verifyAccessToken } from '../auth/tokens';
 import { prisma } from '../lib/db';
 import { type IO, rooms, SessionHub } from '../sessions/hub';
+import { botFailures, verifyBotToken } from '../bots/auth';
+import { clientIp } from '../lib/client-ip';
+import { botRooms, connectBotSocket } from '../bots/gateway';
+import { toPublicUser } from '../lib/serializers';
 
 /**
  * Turns a handler failure into an ack. Unexpected ones are logged with the event name and,
@@ -46,8 +50,27 @@ export function createRealtime(httpServer: HttpServer) {
   io.use(async (socket, next) => {
     try {
       const verdict = checkClient(socket.handshake.headers.origin, socket.handshake.auth?.client);
-      // Bot connections (Faz 1+ authenticate them with bot tokens): refused until then.
-      if ((!verdict.ok && verdict.always) || (verdict.ok && verdict.bot)) return next(new Error(verdict.ok ? 'bot_auth_unavailable' : verdict.code));
+      if (!verdict.ok && verdict.always) return next(new Error(verdict.code));
+      // Bot connections authenticate with a bot token only (and people never with one).
+      if (verdict.ok && verdict.bot) {
+        // Wrong tokens count against the IP, like on REST: each guess costs a database read.
+        const ip = clientIp(socket.request.socket.remoteAddress, socket.handshake.headers['x-forwarded-for']);
+        if (botFailures.blocked(ip)) return next(new Error('rate_limited'));
+        const raw = socket.handshake.auth?.token;
+        const ctx = typeof raw === 'string' ? await verifyBotToken(raw.trim()) : null;
+        if (!ctx?.bot) {
+          botFailures.hit(ip);
+          return next(new Error('unauthorized'));
+        }
+        // Each connection costs a full access scan: at most BOT_CONNECTS_PER_MINUTE per bot.
+        if (!botConnectAllowed(ctx.userId)) return next(new Error('rate_limited'));
+        socket.data.userId = ctx.userId;
+        socket.data.deviceHash = ctx.deviceHash;
+        socket.data.sessions = new Set();
+        socket.data.notifyLocally = false;
+        socket.data.bot = { ownerId: ctx.bot.ownerId };
+        return next();
+      }
       if (!verdict.ok) {
         if (enforceClientCheck()) return next(new Error(verdict.code));
         console.warn(`[socket] client check failed: ${verdict.code} (log only)`);
@@ -68,6 +91,7 @@ export function createRealtime(httpServer: HttpServer) {
 
   const MAX_SOCKETS_PER_USER = 10;
   io.on('connection', async (socket) => {
+    if (socket.data.bot) return onBotConnection(io, socket);
     const { userId } = socket.data;
     if ((await io.in(rooms.user(userId)).fetchSockets()).length >= MAX_SOCKETS_PER_USER) {
       socket.disconnect(true);
@@ -171,4 +195,54 @@ export function createRealtime(httpServer: HttpServer) {
   });
 
   return { io, hub };
+}
+
+const MAX_SOCKETS_PER_BOT = 2;
+const BOT_CONNECTS_PER_MINUTE = 10;
+const botConnects = new Map<string, number[]>();
+function botConnectAllowed(botId: string) {
+  const now = Date.now();
+  const recent = (botConnects.get(botId) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= BOT_CONNECTS_PER_MINUTE) return false;
+  recent.push(now);
+  if (botConnects.size > 10_000) botConnects.clear();
+  botConnects.set(botId, recent);
+  return true;
+}
+const BOT_MAX_EVENTS_PER_SECOND = 20;
+
+/**
+ * A bot connection: receive-only. It joins only bot rooms (bots/gateway.ts), so none of the
+ * people's broadcasts reach it, and it has no event handlers: anything it sends is dropped, and
+ * a flood disconnects it.
+ */
+async function onBotConnection(io: IO, socket: Parameters<Parameters<IO['on']>[1]>[0]) {
+  const botId = socket.data.userId;
+  let windowStart = Date.now();
+  let events = 0;
+  socket.use(() => {
+    const now = Date.now();
+    if (now - windowStart >= 1000) {
+      windowStart = now;
+      events = 0;
+    }
+    if (++events > BOT_MAX_EVENTS_PER_SECOND) socket.disconnect(true);
+    // never next(): bots can't call people's events
+  });
+  try {
+    // Join first, then count: two connections arriving together can't both slip under the limit.
+    socket.join(botRooms.bot(botId));
+    if ((await io.in(botRooms.bot(botId)).fetchSockets()).length > MAX_SOCKETS_PER_BOT) {
+      socket.emit('bot:error', { error: 'too_many_connections', message: `At most ${MAX_SOCKETS_PER_BOT} connections per bot` });
+      socket.disconnect(true);
+      return;
+    }
+    const user = await prisma.user.findUnique({ where: { id: botId } });
+    if (!user || user.deletedAt) return void socket.disconnect(true);
+    const sessions = await connectBotSocket(socket, botId);
+    if (socket.connected) socket.emit('bot:ready', { user: toPublicUser(user), sessions });
+  } catch (err) {
+    console.error('[socket] bot connect', err);
+    socket.disconnect(true);
+  }
 }

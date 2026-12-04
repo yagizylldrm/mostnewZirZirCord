@@ -11,8 +11,10 @@ import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spa
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
 import { findMemberActor, requireChannelAccess } from '../sessions/access';
-import { requireBotScope } from '../bots/access';
+import { botScopesIn, requireBotScope } from '../bots/access';
 import { rooms } from '../sessions/hub';
+import { channelTargets } from '../bots/gateway';
+import type { AuthContext } from '../auth/tokens';
 
 const cid = z.object({ id: z.string().uuid() });
 const include = { attachments: true, reactions: true } as const;
@@ -78,6 +80,11 @@ async function copyStickerIntoSession(stickerId: string, userId: string, session
       height: st.height,
     },
   });
+}
+
+/** People always; bots only with `messages.read` (other people's reactions are message content). */
+async function mayRead(auth: AuthContext, sessionId: string) {
+  return auth.kind !== 'bot' || (await botScopesIn(auth, sessionId)).has('messages.read');
 }
 
 export async function messageRoutes(app: FastifyInstance) {
@@ -152,7 +159,7 @@ export async function messageRoutes(app: FastifyInstance) {
       attachments.forEach((a) => (a.messageId = msg.id));
     }
     const dto = { ...(await toMessageDTO({ ...msg, attachments })), nonce: body.nonce };
-    app.io.to(rooms.channel(id)).emit('message:new', dto);
+    app.io.to(channelTargets(session.id, id, rooms.channel(id))).emit('message:new', dto);
     void notifyNewMessage(app.io, dto, session, channel).catch((err) => req.log.warn({ err }, 'notify failed'));
     // Keeps set sessions awake (at most one write per hour per session).
     void prisma.session
@@ -181,18 +188,19 @@ export async function messageRoutes(app: FastifyInstance) {
           }
         }
         const fresh = await prisma.message.findUnique({ where: { id: msg.id }, include });
-        if (fresh) app.io.to(rooms.channel(id)).emit('message:updated', await toMessageDTO(fresh));
+        if (fresh) app.io.to(channelTargets(session.id, id, rooms.channel(id))).emit('message:updated', await toMessageDTO(fresh));
       })();
     }
     return { message: dto };
   });
 
-  app.patch('/messages/:id', auth, async (req) => {
+  app.patch('/messages/:id', { ...auth, config: { bot: true } }, async (req) => {
     const { id } = cid.parse(req.params);
     const body = editMessageSchema.parse(req.body);
     const msg = await prisma.message.findUnique({ where: { id } });
     if (!msg) throw notFound('Message');
     const { session, member, actor } = await requireChannelAccess(msg.channelId, req.auth.userId);
+    await requireBotScope(req.auth, session.id, 'messages.write');
     if (msg.authorId !== req.auth.userId) throw forbidden('You can only edit your own messages');
     assertNotTimedOut(member);
     const resolved = await resolveMentions(body.content, session.id, actor, session);
@@ -202,21 +210,23 @@ export async function messageRoutes(app: FastifyInstance) {
       include,
     });
     const dto = await toMessageDTO(updated);
-    app.io.to(rooms.channel(msg.channelId)).emit('message:updated', dto);
-    return { message: dto };
+    app.io.to(channelTargets(session.id, msg.channelId, rooms.channel(msg.channelId))).emit('message:updated', dto);
+    return { message: (await mayRead(req.auth, session.id)) ? dto : { ...dto, reactions: [] } };
   });
 
-  app.delete('/messages/:id', auth, async (req) => {
+  app.delete('/messages/:id', { ...auth, config: { bot: true } }, async (req) => {
     const { id } = cid.parse(req.params);
     const msg = await prisma.message.findUnique({ where: { id }, include });
     if (!msg) throw notFound('Message');
     const { actor, session } = await requireChannelAccess(msg.channelId, req.auth.userId);
+    // Bots: their own messages with messages.write; anyone else's also needs moderation (and the role's rank).
+    await requireBotScope(req.auth, session.id, msg.authorId === req.auth.userId ? 'messages.write' : 'moderation');
     // Someone else's message: also check rank against its author (if they're still a member).
     const author = msg.authorId && msg.authorId !== req.auth.userId ? await findMemberActor(session.id, msg.authorId) : null;
     if (!canDeleteMessage(actor, req.auth.userId, msg.authorId, author)) throw forbidden();
     await prisma.message.delete({ where: { id } });
     await deleteKeys(msg.attachments.flatMap((a) => [a.storageKey, a.thumbnailKey].filter(Boolean) as string[])).catch(() => {});
-    app.io.to(rooms.channel(msg.channelId)).emit('message:deleted', { channelId: msg.channelId, messageId: id });
+    app.io.to(channelTargets(session.id, msg.channelId, rooms.channel(msg.channelId))).emit('message:deleted', { channelId: msg.channelId, messageId: id });
     return { ok: true };
   });
 
@@ -224,26 +234,28 @@ export async function messageRoutes(app: FastifyInstance) {
 
   const reactParams = z.object({ id: z.string().uuid(), emoji: z.string() });
 
-  async function reactionTarget(params: unknown, userId: string) {
+  async function reactionTarget(params: unknown, auth: AuthContext) {
+    const userId = auth.userId;
     const { id, emoji: raw } = reactParams.parse(params);
     const emoji = reactionEmojiSchema.parse(raw); // Fastify already percent-decodes params
     const msg = await prisma.message.findUnique({ where: { id }, select: { id: true, channelId: true } });
     if (!msg) throw notFound('Message');
-    const { member } = await requireChannelAccess(msg.channelId, userId);
+    const { member, session } = await requireChannelAccess(msg.channelId, userId);
+    await requireBotScope(auth, session.id, 'messages.write');
     assertNotTimedOut(member);
     await hitReactionLimit(userId);
-    return { msg, emoji };
+    return { msg, emoji, sessionId: session.id };
   }
 
-  async function broadcastReactions(messageId: string, channelId: string) {
+  async function broadcastReactions(messageId: string, channelId: string, sessionId: string) {
     const rows = await prisma.reaction.findMany({ where: { messageId } });
     const reactions = toReactionDTOs(rows);
-    app.io.to(rooms.channel(channelId)).emit('reaction:update', { channelId, messageId, reactions });
+    app.io.to(channelTargets(sessionId, channelId, rooms.channel(channelId))).emit('reaction:update', { channelId, messageId, reactions });
     return reactions;
   }
 
-  app.put('/messages/:id/reactions/:emoji', auth, async (req) => {
-    const { msg, emoji } = await reactionTarget(req.params, req.auth.userId);
+  app.put('/messages/:id/reactions/:emoji', { ...auth, config: { bot: true } }, async (req) => {
+    const { msg, emoji, sessionId } = await reactionTarget(req.params, req.auth);
     const existing = await prisma.reaction.findMany({ where: { messageId: msg.id }, select: { emoji: true }, distinct: ['emoji'] });
     if (!existing.some((r) => r.emoji === emoji) && existing.length >= MAX_REACTIONS_PER_MESSAGE) {
       throw badRequest(`A message can have at most ${MAX_REACTIONS_PER_MESSAGE} different reactions`, 'too_many_reactions');
@@ -253,12 +265,14 @@ export async function messageRoutes(app: FastifyInstance) {
       create: { messageId: msg.id, userId: req.auth.userId, emoji },
       update: {},
     });
-    return { reactions: await broadcastReactions(msg.id, msg.channelId) };
+    const reactions = await broadcastReactions(msg.id, msg.channelId, sessionId);
+    return (await mayRead(req.auth, sessionId)) ? { reactions } : { ok: true };
   });
 
-  app.delete('/messages/:id/reactions/:emoji', auth, async (req) => {
-    const { msg, emoji } = await reactionTarget(req.params, req.auth.userId);
+  app.delete('/messages/:id/reactions/:emoji', { ...auth, config: { bot: true } }, async (req) => {
+    const { msg, emoji, sessionId } = await reactionTarget(req.params, req.auth);
     await prisma.reaction.deleteMany({ where: { messageId: msg.id, userId: req.auth.userId, emoji } });
-    return { reactions: await broadcastReactions(msg.id, msg.channelId) };
+    const reactions = await broadcastReactions(msg.id, msg.channelId, sessionId);
+    return (await mayRead(req.auth, sessionId)) ? { reactions } : { ok: true };
   });
 }

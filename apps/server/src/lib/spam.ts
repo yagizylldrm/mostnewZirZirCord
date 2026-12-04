@@ -6,6 +6,7 @@ import { prisma } from './db';
 import { forbidden, tooMany } from './errors';
 import { redis } from './redis';
 import { toMemberDTO, memberInclude } from './serializers';
+import { botRooms } from '../bots/gateway';
 
 const STRIKE_TTL_S = 60 * 60;
 
@@ -36,7 +37,7 @@ export async function setTimeoutUntil(io: IO, sessionId: string, userId: string,
     include: memberInclude,
   });
   clearAccessCache();
-  io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+  io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   return m;
 }
 

@@ -8,6 +8,7 @@ import { deleteKeys, deletePrefix } from '../lib/storage';
 import { clearAccessCache } from '../sessions/access';
 import { type IO, rooms, type SessionHub } from '../sessions/hub';
 import { kickFromSessionVoice } from '../voice/livekit';
+import { botRooms } from '../bots/gateway';
 
 interface Ctx {
   io: IO;
@@ -55,7 +56,7 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
     where: { sessionId_userId: { sessionId, userId: outcome.heirId } },
     include: memberInclude,
   });
-  if (heir) ctx.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(heir) });
+  if (heir) ctx.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(heir) });
   ctx.io.to(rooms.session(sessionId)).emit('session:updated', toSessionDTO(outcome.updated));
   // A set session that turned temporary while nobody is in it must close like any empty temporary session.
   if (!outcome.updated.isSet && !(await ctx.hub.getPresence(sessionId)).present.length) ctx.hub.scheduleEmptyCheck(sessionId);
@@ -66,12 +67,15 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
  * owned sessions are handed over, and profile media / stickers are removed.
  */
 export async function deleteUserAccount(ctx: Ctx, userId: string) {
+  // A bot's live connections close first, before any step that can fail (no-op for people).
+  ctx.io.in(botRooms.bot(userId)).disconnectSockets(true);
   const user = await prisma.user.findUnique({ where: { id: userId }, include: { memberships: true } });
   if (!user) return;
   if (user.isBot) {
     // A bot's token stops working before anything else (and its cached lookup with it).
     await prisma.botToken.deleteMany({ where: { botId: userId } });
     forgetBot(userId);
+    ctx.io.in(botRooms.bot(userId)).disconnectSockets(true); // and any that raced the lookup
   }
 
   // 0. A person's bots go with them (tokens, session places and memberships included).
@@ -122,11 +126,11 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
 
   // 5. Tell everyone, then cut this user's live connections.
   for (const sessionId of sessionIds) {
-    ctx.io.to(rooms.session(sessionId)).emit('user:deleted', { sessionId, userId });
-    ctx.io.to(rooms.session(sessionId)).emit('member:removed', { sessionId, userId });
+    ctx.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('user:deleted', { sessionId, userId });
+    ctx.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:removed', { sessionId, userId });
   }
   ctx.io.to(rooms.user(userId)).emit('account:deleted', { userId });
-  ctx.io.in(rooms.user(userId)).disconnectSockets(true);
+  ctx.io.in([rooms.user(userId), botRooms.bot(userId)]).disconnectSockets(true);
 }
 
 /**

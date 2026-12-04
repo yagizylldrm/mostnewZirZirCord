@@ -30,6 +30,7 @@ import type { FastifyInstance as App } from 'fastify';
 import { findMemberActor, isSessionBanned, requireMember } from './access';
 import { joinSessionAsBot, removeBotFromSession, removeOwnersBotsFromSession } from '../bots/routes';
 import { rooms } from './hub';
+import { botRooms, refreshSessionBots } from '../bots/gateway';
 
 const sid = z.object({ id: z.string().uuid() });
 
@@ -45,7 +46,7 @@ export async function applyServerMute(app: App, sessionId: string, userId: strin
   });
   // The database is the source of truth (new voice tokens read it), so tell the session right
   // away; LiveKit enforcement for anyone already in a voice room follows and can't delay it.
-  app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+  app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE' }, select: { id: true } });
   await Promise.all(voice.map((c) => setMicAllowed(roomName(sessionId, c.id), userId, !muted)));
 }
@@ -75,7 +76,7 @@ export async function sessionRoutes(app: FastifyInstance) {
       where: { sessionId_userId: { sessionId, userId } },
       include: memberInclude,
     });
-    if (m) app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+    if (m) app.io.to([rooms.session(sessionId), botRooms.members(sessionId)]).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   }
 
   // ------------------------------------------------------------- create/join
@@ -161,7 +162,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     await hub().leave(id, req.auth.userId).catch(() => {}); // a no-op unless they're present
     await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: id, userId: req.auth.userId } } });
     await removeOwnersBotsFromSession(app, id, req.auth.userId); // their bots can't stay without them
-    app.io.to(rooms.session(id)).emit('member:removed', { sessionId: id, userId: req.auth.userId });
+    app.io.to([rooms.session(id), botRooms.members(id)]).emit('member:removed', { sessionId: id, userId: req.auth.userId });
     return { ok: true };
   });
 
@@ -210,6 +211,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const stale = obsolete.filter((k): k is string => !!k && k !== session.iconKey && k !== session.iconStaticKey);
     if (stale.length) await deleteKeys(stale).catch(() => {});
     app.io.to(rooms.session(id)).emit('session:updated', toSessionDTO(session));
+    if (botFields || body.name !== undefined) await refreshSessionBots(app.io, id);
     return { session: toSessionDTO(session) };
   });
 
@@ -415,7 +417,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     if (await hub().isPresent(id, user.id)) await hub().leave(id, user.id);
     if (targetMember) {
       await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: id, userId: user.id } } });
-      app.io.to(rooms.session(id)).emit('member:removed', { sessionId: id, userId: user.id });
+      app.io.to([rooms.session(id), botRooms.members(id)]).emit('member:removed', { sessionId: id, userId: user.id });
     }
     // A banned bot loses its place; a banned person's bots leave with them.
     if (user.isBot) await removeBotFromSession(app, id, user.id);

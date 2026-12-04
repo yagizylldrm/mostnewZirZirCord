@@ -1,4 +1,6 @@
 import type {
+  BotReady,
+  BotSessionAccess,
   ChannelDTO,
   MemberDTO,
   MessageDTO,
@@ -47,6 +49,14 @@ export interface ServerToClientEvents {
   'user:deleted': (p: { sessionId: string; userId: string }) => void;
   /** Sent to the affected user only: their account was deleted (e.g. from another device). */
   'account:deleted': (p: { userId: string }) => void;
+  /** Bot connections only: who the bot is and what it can see, sent once after connecting. */
+  'bot:ready': (p: BotReady) => void;
+  /** Bot connections only: the bot's access in one session changed (approved, scopes, channels). */
+  'bot:session': (p: BotSessionAccess) => void;
+  /** Bot connections only: the bot can no longer see this session. */
+  'bot:session_removed': (p: { sessionId: string }) => void;
+  /** Bot connections only: why the server is about to close this connection. */
+  'bot:error': (p: { error: string; message: string }) => void;
 }
 
 /** Events clients send to the server. */

@@ -6,6 +6,7 @@ import { badRequest, forbidden, notFound } from '../lib/errors';
 import { memberInclude, toMemberDTO, toRoleDTO } from '../lib/serializers';
 import { clearAccessCache, getSessionRoles, requireMember } from './access';
 import { rooms } from './hub';
+import { botRooms } from '../bots/gateway';
 
 const sid = z.object({ id: z.string().uuid() });
 const sidUid = z.object({ id: z.string().uuid(), userId: z.string().uuid() });
@@ -77,7 +78,7 @@ export async function roleRoutes(app: FastifyInstance) {
     // Holders lose the role: send their updated memberships.
     if (holders.length) {
       const members = await prisma.sessionMember.findMany({ where: { sessionId: role.sessionId, userId: { in: holders.map((h) => h.userId) } }, include: memberInclude });
-      for (const m of members) app.io.to(rooms.session(role.sessionId)).emit('member:upsert', { sessionId: role.sessionId, member: toMemberDTO(m) });
+      for (const m of members) app.io.to([rooms.session(role.sessionId), botRooms.members(role.sessionId)]).emit('member:upsert', { sessionId: role.sessionId, member: toMemberDTO(m) });
     }
     return { roles };
   });
@@ -114,7 +115,7 @@ export async function roleRoutes(app: FastifyInstance) {
     clearAccessCache();
     const m = await prisma.sessionMember.findUniqueOrThrow({ where: { sessionId_userId: { sessionId: id, userId } }, include: memberInclude });
     const member = toMemberDTO(m);
-    app.io.to(rooms.session(id)).emit('member:upsert', { sessionId: id, member });
+    app.io.to([rooms.session(id), botRooms.members(id)]).emit('member:upsert', { sessionId: id, member });
     return { member };
   });
 }
