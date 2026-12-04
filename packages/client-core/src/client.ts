@@ -271,6 +271,7 @@ export class ZirZirClient {
   }
 
   private resetToSignedOut() {
+    this.ephemeral.clear();
     for (const sid of Object.keys(this.state.sessions)) this.onSessionGone(sid);
     this.socket?.disconnect();
     this.socket = null;
@@ -719,9 +720,11 @@ export class ZirZirClient {
 
   async loadOlder(channelId: string) {
     const cur = this.state.messages[channelId];
-    if (!cur?.loaded || cur.loading || !cur.hasMore || !cur.items[0]) return;
+    // The cursor is the oldest message the server knows (not a local or private one).
+    const oldest = cur?.items.find((m) => !m.ephemeral && m.pending === undefined);
+    if (!cur?.loaded || cur.loading || !cur.hasMore || !oldest) return;
     this.set((s) => ({ messages: { ...s.messages, [channelId]: { ...cur, loading: true } } }));
-    const r = await this.api.messages(channelId, cur.items[0].id);
+    const r = await this.api.messages(channelId, oldest.id);
     this.set((s) => {
       const now = s.messages[channelId];
       const ids = new Set(now.items.map((m) => m.id));
