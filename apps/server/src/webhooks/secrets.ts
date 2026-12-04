@@ -47,5 +47,6 @@ export function validGithubSignature(secret: string, rawBody: Buffer, header: st
 
 /** Webhook URLs carry a secret: replace it in anything that gets logged. */
 export function maskWebhookUrl(url: string | undefined) {
-  return (url ?? '').replace(/(\/hooks\/[0-9a-f-]{36}\/)[^/?#]+/gi, '$1[secret]');
+  // Any spelling of the id (percent-encoded, upper case…): the segment after it is masked.
+  return (url ?? '').replace(/(\/hooks\/[^/?#]+\/)[^/?#]+/gi, '$1[secret]');
 }

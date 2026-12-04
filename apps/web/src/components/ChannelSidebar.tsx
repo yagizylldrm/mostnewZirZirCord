@@ -127,7 +127,7 @@ export function ChannelSidebar() {
             name={c.name}
             active={activeChannel === c.id && !ui.getState().callView[session.id]}
             onClick={() => openText(c.id)}
-            onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
+            onEdit={canManageChannel(meActor, me.id, c.createdById) || can(meActor, 'session.manageWebhooks') ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
             unread={unread[c.id]}
             muted={mutedChannels.split(',').includes(c.id)}
             sessionMuted={sessionMuted}

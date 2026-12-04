@@ -1,4 +1,4 @@
-import { AUDIO_PRESETS, type AudioPreset, can } from '@zirzircord/shared';
+import { AUDIO_PRESETS, type AudioPreset, can, canManageChannel } from '@zirzircord/shared';
 import { myActor } from '@zirzircord/client-core';
 import { ChannelWebhooks } from './ChannelWebhooks';
 import { Hash, Volume2 } from 'lucide-react';
@@ -7,9 +7,14 @@ import { Button, Field, Modal, cx, inputCls } from '../components/ui';
 import { closeModal, useApp, zz } from '../lib/zz';
 
 export function ChannelModal({ type: createType, channelId }: { type?: 'TEXT' | 'VOICE'; channelId?: string }) {
-  const { sessionId, existing, mayWebhooks } = useApp((s) => ({
+  const { sessionId, existing, mayWebhooks, mayEdit } = useApp((s) => ({
     sessionId: s.activeSessionId!,
     mayWebhooks: !!s.sessions[s.activeSessionId!] && can(myActor(s.sessions[s.activeSessionId!], s.me!.id), 'session.manageWebhooks'),
+    // Someone who may only manage webhooks opens this for the webhooks part alone.
+    mayEdit:
+      !channelId ||
+      (!!s.sessions[s.activeSessionId!] &&
+        canManageChannel(myActor(s.sessions[s.activeSessionId!], s.me!.id), s.me!.id, s.sessions[s.activeSessionId!]?.channels.find((c) => c.id === channelId)?.createdById ?? null)),
     existing: channelId ? s.sessions[s.activeSessionId!]?.channels.find((c) => c.id === channelId) : undefined,
   }));
   const type = existing?.type ?? createType ?? 'TEXT';
@@ -33,6 +38,7 @@ export function ChannelModal({ type: createType, channelId }: { type?: 'TEXT' | 
 
   return (
     <Modal title={existing ? 'Edit channel' : `Create ${type === 'TEXT' ? 'text' : 'voice'} channel`} onClose={closeModal}>
+      {mayEdit && (
       <form onSubmit={submit} className="space-y-4">
         <Field label="Channel name">
           <div className="flex items-center gap-2 rounded-md bg-rail px-3">
@@ -80,8 +86,9 @@ export function ChannelModal({ type: createType, channelId }: { type?: 'TEXT' | 
           </Button>
         </div>
       </form>
+      )}
       {existing && existing.type === 'TEXT' && mayWebhooks && (
-        <div className="mt-6 border-t border-line pt-4">
+        <div className={mayEdit ? 'mt-6 border-t border-line pt-4' : ''}>
           <div className="mb-2 font-semibold">Webhooks</div>
           <ChannelWebhooks channelId={existing.id} />
         </div>
