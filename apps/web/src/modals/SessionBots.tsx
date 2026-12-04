@@ -1,5 +1,5 @@
 import type { BotInviteInfo, SessionBotDTO, SessionDTO } from '@zirzircord/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Avatar, BotBadge, Button, ToggleRow, inputCls } from '../components/ui';
 import { zz } from '../lib/zz';
 import { ScopePicker } from './BotSettings';
@@ -77,17 +77,22 @@ function SessionBotRow({ sessionId, entry, onChange }: { sessionId: string; entr
 /** Paste an owner's invite code, see what the bot asks for, grant a subset and install it. */
 function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => void }) {
   const [code, setCode] = useState('');
-  const [info, setInfo] = useState<BotInviteInfo | null>(null);
+  // The preview belongs to the code that was checked; Install sends that code, not the input.
+  const [info, setInfo] = useState<(BotInviteInfo & { code: string }) | null>(null);
   const [scopes, setScopes] = useState<string[]>([]);
+  const latest = useRef('');
   const look = async () => {
-    const r = await zz.attempt(() => zz.api.lookupBotInvite(code.trim()));
-    if (r) {
-      setInfo(r);
+    const checked = code.trim();
+    latest.current = checked;
+    const r = await zz.attempt(() => zz.api.lookupBotInvite(checked));
+    if (r && latest.current === checked) {
+      setInfo({ ...r, code: checked });
       setScopes(r.scopes.filter((s) => s.startsWith('messages.')));
     }
   };
   const install = async () => {
-    if ((await zz.attempt(() => zz.api.installBot(sessionId, code.trim(), scopes))) === undefined) return;
+    if (!info) return;
+    if ((await zz.attempt(() => zz.api.installBot(sessionId, info.code, scopes))) === undefined) return;
     setCode('');
     setInfo(null);
     onDone();
@@ -96,7 +101,7 @@ function InstallBot({ sessionId, onDone }: { sessionId: string; onDone: () => vo
     <div className="space-y-2 rounded-lg bg-side p-4">
       <div className="text-sm font-semibold">Install a bot with an invite code</div>
       <div className="flex gap-2">
-        <input className={inputCls} value={code} onChange={(e) => (setCode(e.target.value), setInfo(null))} placeholder="zzi_…" />
+        <input className={inputCls} value={code} onChange={(e) => (setCode(e.target.value), setInfo(null), (latest.current = ''))} placeholder="zzi_…" />
         <Button type="button" variant="secondary" className="px-3 text-xs" disabled={!code.trim()} onClick={look}>
           Check
         </Button>
@@ -132,7 +137,9 @@ function BotAdmin({ sessionId, entry, onChange }: { sessionId: string; entry: Se
     else next.add(name);
     setOff(next);
     setSaving(true);
-    const r = await zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { disabledCommands: [...next] }));
+    // Only names the bot still has (old ones would pile up past the limit).
+    const known = new Set(commands.map((c) => c.name));
+    const r = await zz.attempt(() => zz.api.updateSessionBot(sessionId, entry.bot.id, { disabledCommands: [...next].filter((n) => known.has(n)) }));
     setSaving(false);
     if (r === undefined) setOff(off); // failed: back to what the server has
     else onChange();
