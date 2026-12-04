@@ -166,10 +166,12 @@ export class ZirZirClient {
   /** Changes the password (registered accounts). Every other device is signed out. Throws ApiError 'wrong_password'. */
   async changePassword(currentPassword: string, newPassword: string) {
     await this.api.changePassword(currentPassword, newPassword);
+    return true;
   }
   /** Signs out every other device of this account; this one stays signed in. */
   async logoutOthers() {
     await this.api.logoutOthers();
+    return true;
   }
 
   /** Shows the sign-in screen to add another account (current one stays saved). */

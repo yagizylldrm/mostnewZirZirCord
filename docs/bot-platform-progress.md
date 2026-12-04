@@ -79,6 +79,22 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **Rollback:** the old server still inserts refresh tokens (the column default fills `familyId`). Spent tokens are not in `RefreshToken`, so the old code can't accept them. Limits after a rollback:
   - access tokens revoked before the rollback are accepted again until they expire (at most 15 minutes);
   - family revocation and reuse detection stop until the update is redeployed.
+  - open sockets of a revoked device can stay connected past the 15 minutes, because the old server checks the token only when a socket connects.
+- **Codex round 1 (P1×5, P2×7, P3×1). Fixed:**
+  - Per-user auth lock (`withUserAuthLock`) shared by sign-in, rotation, family revocation, account-wide revocation and password change.
+  - Rotation consumes the token, records it as spent and stores the replacement in **one transaction**.
+  - Login re-checks the password hash under the lock after argon2 verification.
+  - Password change writes the new hash in the same transaction as the revocation, and gets 409 if the password changed meanwhile.
+  - Other devices' push registrations are deleted.
+  - Voice/video connections end (LiveKit identifies participants by user, so the caller's own call ends too; they can rejoin).
+  - Logout with an already-rotated token revokes its family.
+  - Losing tab waits 1.5 s and re-reads storage before signing out.
+  - Authenticated `/auth/*` endpoints refresh an expired access token.
+  - UI success check.
+- **Accepted:**
+  - The migration rewrites `RefreshToken` once. The table holds only a few thousand rows, so the lock is brief.
+  - The rollback exposure through open sockets (documented above).
+- **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).

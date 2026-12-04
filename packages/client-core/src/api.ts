@@ -60,6 +60,9 @@ interface SavedAccount {
 
 export type MediaPurpose = 'avatar' | 'banner' | 'sticker' | 'sessionIcon';
 
+/** Unauthenticated auth endpoints: a 401 there means wrong credentials, not an expired access token. */
+const PUBLIC_AUTH_PATHS = new Set(['/auth/guest', '/auth/register', '/auth/login', '/auth/refresh', '/auth/logout']);
+
 /** Whether an access token expires within a minute (or can't be read). */
 function accessTokenExpiring(token: string) {
   try {
@@ -219,6 +222,9 @@ export class ApiClient {
           });
           if (res.status === 401) {
             // Lost a race with another tab that refreshed at the same moment: use its tokens.
+            // The winner may not have saved them yet, so look again after a moment before giving up.
+            if (await this.adoptStoredTokens()) return true;
+            await new Promise((r) => setTimeout(r, 1500));
             if (await this.adoptStoredTokens()) return true;
             await this.setTokens(null);
             this.onAuthLost();
@@ -252,7 +258,9 @@ export class ApiClient {
     } catch {
       throw new ApiError(0, 'network', 'Cannot reach the ZirZirCord server');
     }
-    if (res.status === 401 && retry && this.tokens && !path.startsWith('/auth/')) {
+    // Sign-in endpoints answer 401 for wrong credentials: no refresh for those. Authenticated
+    // ones (like /auth/logout-others) do refresh an expired access token and retry.
+    if (res.status === 401 && retry && this.tokens && !PUBLIC_AUTH_PATHS.has(path)) {
       if (await this.refresh()) return this.request<T>(method, path, body, false);
     }
     const data = await res.json().catch(() => null);

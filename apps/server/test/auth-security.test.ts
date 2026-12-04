@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../src/lib/db';
 import { redis } from '../src/lib/redis';
@@ -183,5 +183,83 @@ describe('sign out other devices', () => {
     expect((await again.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: other.deviceId })).status).toBe(429);
     const me = mk(a.deviceId); // the device that stayed is still known
     expect((await me.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: a.deviceId })).status).toBe(200);
+  });
+});
+
+describe('races with revocation', () => {
+  it('a refresh in flight when the account signs out other devices cannot hand out a surviving token', async () => {
+    const a = await registered('RaceRotate');
+    const other = await loginAs(a.email);
+    const otherHash = sha256(other.refreshToken);
+    const real = prisma.refreshToken.findUnique.bind(prisma.refreshToken);
+    // Hold the rotation inside its lock for a moment (the re-read has no `select`).
+    const spy = vi.spyOn(prisma.refreshToken, 'findUnique').mockImplementation((async (args: any) => {
+      if (args?.where?.tokenHash === otherHash && !args.select) await new Promise((r) => setTimeout(r, 300));
+      return real(args);
+    }) as any);
+    try {
+      const rotating = refresh(other);
+      await new Promise((r) => setTimeout(r, 50));
+      const revoke = a.req('POST', '/auth/logout-others');
+      const [rot, rev] = await Promise.all([rotating, revoke]);
+      expect(rev.status).toBe(200);
+      if (rot.status === 200) {
+        // It finished first; the revocation that followed must have killed what it got.
+        Object.assign(other, { token: rot.body.accessToken, refreshToken: rot.body.refreshToken });
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await refresh(other)).status).toBe(401);
+    expect((await other.req('GET', '/me')).status).toBe(401);
+  });
+
+  it('a login checked against the old password cannot finish after the password changed', async () => {
+    const a = await registered('RaceLogin');
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const real = prisma.user.findUnique.bind(prisma.user);
+    const spy = vi.spyOn(prisma.user, 'findUnique').mockImplementation((async (args: any) => {
+      const result = await real(args);
+      if (args?.where?.email === a.email) await gate; // the login read the old hash; hold it here
+      return result;
+    }) as any);
+    let login: Promise<{ status: number }>;
+    try {
+      const attacker = mk();
+      login = attacker.req('POST', '/auth/login', { email: a.email, password: 'password123', deviceId: attacker.deviceId });
+      await new Promise((r) => setTimeout(r, 100));
+      spy.mockRestore(); // the password change must read normally
+      const changed = await a.req('POST', '/me/password', { currentPassword: 'password123', newPassword: 'brand-new-pass' });
+      expect(changed.status).toBe(200);
+    } finally {
+      spy.mockRestore();
+      open();
+    }
+    expect((await login).status).toBe(401);
+  });
+
+  it("signing out other devices removes their push registrations and keeps this device's", async () => {
+    const a = await registered('PushRevoke');
+    const other = await loginAs(a.email);
+    const { hashDevice } = await import('../src/auth/tokens');
+    const hash = async (d: string) => hashDevice(d);
+    await prisma.pushDevice.createMany({
+      data: [
+        { userId: a.userId, deviceHash: await hash(a.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/me"}' },
+        { userId: a.userId, deviceHash: await hash(other.deviceId), platform: 'web', token: '{"endpoint":"https://push.example/other"}' },
+      ],
+    });
+    expect((await a.req('POST', '/auth/logout-others')).status).toBe(200);
+    const left = await prisma.pushDevice.findMany({ where: { userId: a.userId } });
+    expect(left.map((d) => d.token)).toEqual(['{"endpoint":"https://push.example/me"}']);
+  });
+
+  it('logging out with a token another tab already rotated still revokes the family', async () => {
+    const c = await registered('StaleLogout');
+    const stale = c.refreshToken;
+    const first = await refresh(c);
+    expect((await c.req('POST', '/auth/logout', { refreshToken: stale })).status).toBe(200);
+    expect((await refresh(c, first.body.refreshToken)).status).toBe(401);
   });
 });
