@@ -122,6 +122,14 @@ async function leaveVoice(sessionId: string) {
   await sp.voice.leave().catch(() => {});
 }
 
+/** Join/leave run one at a time per session, so two quick !join can't leave a connection behind. */
+const transitions = new Map<string, Promise<unknown>>();
+function inOrder<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (transitions.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(fn);
+  transitions.set(sessionId, run.catch(() => {}));
+  return run;
+}
+
 async function onCommand(m: MessageDTO) {
   const session = bot.sessionOf(m.channelId);
   if (!session) return; // a channel the bot doesn't know: ignore
@@ -134,11 +142,20 @@ async function onCommand(m: MessageDTO) {
     case '!join': {
       const target = session.channels.find((c) => c.type === 'VOICE' && c.name.toLowerCase() === arg.toLowerCase());
       if (!target) return say(`No voice channel called "${arg}" here.`);
-      await leaveVoice(sessionId);
-      const voice = await VoiceConnection.join(bot, target.id);
-      const player = await voice.createPlayer(RATE, CHANNELS);
-      const entry: SessionPlayer = { voice, player, queue: [], playing: null, decoder: null };
-      players.set(sessionId, entry);
+      const entry = await inOrder(sessionId, async () => {
+        await leaveVoice(sessionId);
+        const voice = await VoiceConnection.join(bot, target.id);
+        try {
+          const player = await voice.createPlayer(RATE, CHANNELS);
+          const e: SessionPlayer = { voice, player, queue: [], playing: null, decoder: null };
+          players.set(sessionId, e);
+          return e;
+        } catch (err) {
+          await voice.leave().catch(() => {});
+          throw err;
+        }
+      });
+      const { voice } = entry;
       voice.on('disconnected', ({ reason }) => {
         if (players.get(sessionId) !== entry) return;
         players.delete(sessionId);
@@ -168,7 +185,7 @@ async function onCommand(m: MessageDTO) {
       if (!sp) return;
       return say(sp.queue.length ? sp.queue.map((f, i) => `${i + 1}. ${path.basename(f)}`).join('\n') : 'The queue is empty.');
     case '!leave':
-      await leaveVoice(sessionId);
+      await inOrder(sessionId, () => leaveVoice(sessionId));
       return say('Bye!');
   }
 }

@@ -2,7 +2,7 @@ import { prisma } from '../lib/db';
 import type { SessionHub } from '../sessions/hub';
 import { TrackSource, type ParticipantInfo } from 'livekit-server-sdk';
 import { parseRoomName, roomName, roomService } from './livekit';
-import { reconcileBotParticipant } from '../bots/voice';
+import { metadataSaysBot, reconcileBotParticipant } from '../bots/voice';
 
 const sharing = (ps: ParticipantInfo[]) => ps.filter((p) => p.tracks.some((t) => t.source === TrackSource.SCREEN_SHARE)).map((p) => p.identity);
 
@@ -27,9 +27,10 @@ export function startVoiceSync(hub: SessionHub, intervalMs = 5000) {
         await hub.reconcileVoice(parsed.sessionId, parsed.channelId, ps.map((p) => p.identity));
         // Bots: re-check every one against current access (repairs failed removals and missed webhooks).
         if (ps.length) {
+          // Bots by row, or by our signed metadata (a deleted bot has no row but may still be connected).
           const bots = new Set((await prisma.bot.findMany({ where: { userId: { in: ps.map((p) => p.identity) } }, select: { userId: true } })).map((b) => b.userId));
           for (const p of ps) {
-            if (bots.has(p.identity)) await reconcileBotParticipant(parsed.sessionId, parsed.channelId, p).catch((err) => console.warn('[voice-sync] bot check', (err as Error).message));
+            if (bots.has(p.identity) || metadataSaysBot(p.metadata)) await reconcileBotParticipant(parsed.sessionId, parsed.channelId, p).catch((err) => console.warn('[voice-sync] bot check', (err as Error).message));
           }
         }
         await hub.reconcileScreens(parsed.sessionId, parsed.channelId, sharing(ps));

@@ -7,7 +7,7 @@ import { ZirZirBot } from '../../../packages/bot-sdk/src';
 import { VoiceConnection, dispose } from '../../../packages/bot-sdk/src/voice';
 import { env } from '../src/env';
 import { prisma } from '../src/lib/db';
-import { kickBotsFromSessionVoice, reconcileBotParticipant } from '../src/bots/voice';
+import { kickBotsFromSessionVoice, metadataSaysBot, reconcileBotParticipant, syncBotVoice } from '../src/bots/voice';
 import { roomName, roomService } from '../src/voice/livekit';
 import { Client, startServer, validName } from './helpers';
 
@@ -180,6 +180,48 @@ describe('voice bots', () => {
     expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
     expect((await sendJoinedWebhook(room, botId)).status).toBe(200); // …but the join check removes it
     expect(await until(async () => !(await participants(room)).includes(botId))).toBe(true);
+    await owner.exit(s.id);
+  });
+
+  it('a voice token of a deleted bot is refused, by the join check and the periodic check', async () => {
+    const { owner, s, voice, bot, botId } = await setup('VbDeleted', ['voice.connect']);
+    const t = await bot.rest.request<{ url: string; token: string }>('POST', `/channels/${voice.id}/voice-token`);
+    expect(JSON.parse(decode(t.token).metadata).gen).toBe((await prisma.botToken.findUniqueOrThrow({ where: { botId } })).id);
+    expect((await owner.req('DELETE', `/me/bots/${botId}`)).status).toBe(200);
+    const room = roomName(s.id, voice.id);
+    await connectRaw(t.url, t.token);
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    // The periodic check (voice/sync.ts) finds it by its signed metadata although its row is gone.
+    for (const p of await roomService.listParticipants(room)) if (metadataSaysBot(p.metadata)) await reconcileBotParticipant(s.id, voice.id, p);
+    expect(await until(async () => !(await participants(room)).includes(botId))).toBe(true);
+    await connectRaw(t.url, t.token);
+    expect(await until(async () => (await participants(room)).includes(botId))).toBe(true);
+    await sendJoinedWebhook(room, botId);
+    expect(await until(async () => !(await participants(room)).includes(botId))).toBe(true);
+    await owner.exit(s.id);
+  });
+
+  it('a failing room call waits for the others before the next change runs', async () => {
+    const { owner, s, bot, botId } = await setup('VbSettle', ['voice.connect']);
+    const v1 = (await owner.req('POST', `/sessions/${s.id}/channels`, { type: 'VOICE', name: 'One' })).body.channel;
+    const v2 = (await owner.req('POST', `/sessions/${s.id}/channels`, { type: 'VOICE', name: 'Two' })).body.channel;
+    for (const v of [v1, v2]) await bot.rest.request('POST', `/channels/${v.id}/voice-token`); // the bot could be in both
+    let slowDone = 0;
+    const spy = vi
+      .spyOn(roomService, 'updateParticipant')
+      .mockImplementation((async (room: string) => {
+        if (room === roomName(s.id, v1.id)) throw Object.assign(new Error('livekit down'), { status: 503 });
+        await new Promise((r) => setTimeout(r, 300));
+        slowDone = Date.now();
+        return {} as any;
+      }) as any);
+    try {
+      const err = await syncBotVoice(s.id, botId).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe('livekit down');
+      expect(slowDone).toBeGreaterThan(0); // settled before the queue moved on
+    } finally {
+      spy.mockRestore();
+    }
     await owner.exit(s.id);
   });
 

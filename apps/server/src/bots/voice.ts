@@ -67,13 +67,31 @@ export async function syncBotVoiceNow(sessionId: string, botId: string, onlyChan
   for (const c of voice) if (onlyChannelId || tokenIssued || (await isInVoiceChannel(c.id, botId))) candidates.push(c.id);
   if (!candidates.length) return;
   const now = await botVoiceRights(sessionId, botId);
-  await Promise.all(
+  // Every room call settles before the queue moves on (no older update landing after a newer
+  // one); the first failure is reported afterwards.
+  const results = await Promise.allSettled(
     candidates.map((cid) => {
       const room = roomName(sessionId, cid);
       if (!now || !now.visible.has(cid)) return kickFromRoom(room, botId, true);
       return setBotPermission(room, botId, now.rights, now.micAllowed, true);
     }),
   );
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+/** A LiveKit participant that is (or was) a bot: our signed metadata says so, or a bot row exists. */
+export function metadataSaysBot(metadata: string | undefined) {
+  try {
+    return (JSON.parse(metadata || '{}') as { bot?: unknown }).bot === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isBotParticipant(p: Pick<ParticipantInfo, 'identity' | 'metadata'>) {
+  if (metadataSaysBot(p.metadata)) return true;
+  return !!(await prisma.bot.findUnique({ where: { userId: p.identity }, select: { userId: true } }).catch(() => null));
 }
 
 /**

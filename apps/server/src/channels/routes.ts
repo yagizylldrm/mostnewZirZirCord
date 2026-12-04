@@ -11,7 +11,7 @@ import { findMemberActor, requireChannelAccess, requireMember } from '../session
 import { rooms } from '../sessions/hub';
 import { refreshBotAccess, refreshSessionBots } from '../bots/gateway';
 import { requireBotScope } from '../bots/access';
-import { botVoiceRights, currentTokenId, noteBotVoiceToken } from '../bots/voice';
+import { botVoiceRights, noteBotVoiceToken } from '../bots/voice';
 import { createVoiceToken, deleteRoom, kickFromRoom, roomName } from '../voice/livekit';
 import { applyServerMute } from '../sessions/routes';
 import { syncRoomSoon } from '../voice/sync';
@@ -144,8 +144,8 @@ export async function channelRoutes(app: FastifyInstance) {
       room,
       userId: user.id,
       name: member.nickname || user.displayName,
-      // Bots: `gen` ties the voice credential to the API token it was issued for (rotation ends it).
-      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl, ...(isBot ? { bot: true, gen: await currentTokenId(req.auth.userId) } : {}) },
+      // Bots: `gen` = the API token this request authenticated with (rotation ends it, even mid-request).
+      metadata: { publicId: pub.publicId, avatarUrl: pub.avatarUrl, ...(isBot ? { bot: true, gen: req.auth.bot?.tokenId } : {}) },
       micAllowed: !member.serverMuted,
       ...(botRights ? { bot: botRights.rights } : {}),
     });
