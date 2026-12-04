@@ -183,6 +183,8 @@ export interface SessionSnapshot {
   voice: Record<string, string[]>;
   /** channelId -> user ids sharing their screen there */
   screens: Record<string, string[]>;
+  /** channelId -> userId -> whether they muted / deafened themselves there */
+  voiceFlags: Record<string, Record<string, VoiceFlags>>;
   notify: NotifySettings;
   /** channelId -> muted until (ISO, null = indefinitely) */
   channelMutes: Record<string, string | null>;
@@ -241,4 +243,10 @@ export interface VoiceTokenResponse {
 export interface ApiErrorBody {
   error: string;
   message: string;
+}
+
+/** Someone's own mute / deafen in a voice channel (shown next to their name). A moderator's mute is MemberDTO.serverMuted. */
+export interface VoiceFlags {
+  muted: boolean;
+  deafened: boolean;
 }

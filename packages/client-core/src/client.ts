@@ -66,6 +66,8 @@ export class ZirZirClient {
   onSound: (event: 'message' | 'mention') => void = () => {};
   /** Which text channel the user is looking at, and whether the window has focus. */
   private viewing: { channelId: string | null; focused: boolean } = { channelId: null, focused: true };
+  /** My mute / deafen in the voice channel I'm in, re-sent after a reconnect. */
+  private voiceSelf: { channelId: string; muted: boolean; deafened: boolean } | null = null;
 
   constructor(private config: PlatformConfig) {
     this.api = new ApiClient(config.apiUrl, config.storage, config.client);
@@ -276,6 +278,15 @@ export class ZirZirClient {
 
   // ---------------------------------------------------------------- socket
 
+  /** Tells the session I muted / deafened myself in a voice channel (null when I leave the call). */
+  reportVoiceState(state: { channelId: string; muted: boolean; deafened: boolean } | null) {
+    const prev = this.voiceSelf;
+    this.voiceSelf = state;
+    if (!state) return;
+    if (prev && prev.channelId === state.channelId && prev.muted === state.muted && prev.deafened === state.deafened) return;
+    this.socket?.emit('voice:self', state);
+  }
+
   private connectSocket() {
     this.socket?.disconnect();
     const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(this.config.apiUrl, {
@@ -290,6 +301,7 @@ export class ZirZirClient {
     socket.on('connect', () => {
       this.set({ connected: true });
       if (!this.notifyLocally) socket.emit('client:state', { notifyLocally: false });
+      if (this.voiceSelf) socket.emit('voice:self', this.voiceSelf);
       // Re-enter every open session (refreshes snapshots after reconnects).
       for (const sid of Object.keys(this.state.sessions)) this.enterSession(sid, { quiet: true, activate: false });
     });
@@ -406,6 +418,9 @@ export class ZirZirClient {
     socket.on('voice:screens', ({ sessionId, channelId, sharers }) =>
       updateView(sessionId, (v) => ({ screens: { ...v.screens, [channelId]: sharers } })),
     );
+    socket.on('voice:flags', ({ sessionId, channelId, flags }) =>
+      updateView(sessionId, (v) => ({ voiceFlags: { ...v.voiceFlags, [channelId]: flags } })),
+    );
     socket.on('user:updated', (user) => {
       this.set((s) => {
         const sessions = { ...s.sessions };
@@ -490,6 +505,7 @@ export class ZirZirClient {
         presence: snap.presence,
         voice: snap.voice,
         screens: snap.screens ?? {},
+        voiceFlags: snap.voiceFlags ?? {},
       };
       this.set((s) => {
         const current = s.activeChannel[sessionId];

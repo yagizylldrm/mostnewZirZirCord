@@ -4,3 +4,4 @@ export * from './client';
 export * from './platform';
 export * from './store';
 export * from './sounds';
+export * from './voice-link';

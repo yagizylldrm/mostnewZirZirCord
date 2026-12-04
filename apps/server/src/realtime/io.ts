@@ -121,6 +121,20 @@ export function createRealtime(httpServer: HttpServer) {
     socket.on('client:state', (p) => {
       if (p && typeof p.notifyLocally === 'boolean') socket.data.notifyLocally = p.notifyLocally;
     });
+    // My own mute / deafen, shown to the whole session next to my name in the voice channel.
+    socket.on('voice:self', async (p) => {
+      if (!p || typeof p.channelId !== 'string' || typeof p.muted !== 'boolean' || typeof p.deafened !== 'boolean' || !allow()) return;
+      try {
+        const channel = await prisma.channel.findUnique({ where: { id: p.channelId }, select: { sessionId: true, type: true } });
+        if (!channel || channel.type !== 'VOICE') return;
+        // Only members of that session (LiveKit's join webhook may not have arrived yet, so no occupancy check;
+        // the icons only show next to people who are in the channel, and leaving clears them).
+        if (!(await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId: channel.sessionId, userId } }, select: { userId: true } }))) return;
+        await hub.setVoiceFlags(channel.sessionId, p.channelId, userId, { muted: p.muted, deafened: p.deafened });
+      } catch (e) {
+        console.error('[socket] voice:self', e);
+      }
+    });
     socket.on('typing', (channelId) => {
       if (typeof channelId !== 'string' || !allow()) return;
       const now = Date.now();

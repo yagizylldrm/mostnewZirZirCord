@@ -4,6 +4,7 @@ import { Bell, BellOff, Check, ChevronDown, Copy, Hash, LogOut, MonitorUp, Penci
 import { useState } from 'react';
 import { copyText } from '../lib/format';
 import { call, openModal, ui, useApp, useCall, zz } from '../lib/zz';
+import { VoiceStatusIcons } from './VoiceStatus';
 import { UserPanel } from './UserPanel';
 import { Avatar, cx } from './ui';
 import { ParticipantMenu } from './ParticipantMenu';
@@ -25,8 +26,10 @@ export function ChannelSidebar() {
       sessionLevel: s.notify[sid]?.level ?? 'ALL',
     };
   });
-  const { callChannel, speaking, localSharers } = useCall((c) => ({
+  const { callChannel, speaking, localSharers, myMic, myDeaf } = useCall((c) => ({
     callChannel: c.channelId,
+    myMic: c.micEnabled,
+    myDeaf: c.deafened,
     speaking: c.participants.filter((p) => p.speaking).map((p) => p.id).join(','),
     localSharers: c.participants.filter((p) => p.screenSharing).map((p) => p.id).join(','),
   }));
@@ -149,6 +152,8 @@ export function ChannelSidebar() {
                 const isMe = uid === me.id;
                 // People in my call: live from LiveKit; elsewhere: what the server reports.
                 const sharing = callChannel === c.id ? localSharers.split(',').includes(uid) : (view.screens?.[c.id] ?? []).includes(uid);
+                // My own state is known locally right away; everyone else's comes from the server.
+                const flags = isMe && callChannel === c.id ? { muted: !myMic, deafened: myDeaf } : view.voiceFlags?.[c.id]?.[uid];
                 return (
                   <button
                     key={uid}
@@ -166,6 +171,7 @@ export function ChannelSidebar() {
                     <span className="min-w-0 flex-1 truncate" style={memberColor(view, uid) ? { color: memberColor(view, uid)! } : undefined}>
                       {memberName(view, uid)}
                     </span>
+                    <VoiceStatusIcons muted={flags?.muted} deafened={flags?.deafened} serverMuted={m?.serverMuted} />
                     {sharing && (
                       <span className="flex shrink-0 items-center gap-1 rounded bg-danger px-1 text-[10px] leading-4 font-bold text-white" title="Sharing their screen">
                         <MonitorUp size={11} /> LIVE
