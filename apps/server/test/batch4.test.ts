@@ -216,7 +216,9 @@ describe('session pictures', () => {
   async function iconUpload(c: Client) {
     const buf = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#aa3333' } }).png().toBuffer();
     const t = await c.req('POST', '/me/media-upload', { purpose: 'sessionIcon', mime: 'image/png', size: buf.length });
-    await fetch(t.body.uploadUrl, { method: 'PUT', headers: t.body.headers, body: new Uint8Array(buf) });
+    expect(t.status, `media-upload ticket: ${JSON.stringify(t.body)}`).toBe(200);
+    const put = await fetch(t.body.uploadUrl, { method: 'PUT', headers: t.body.headers, body: new Uint8Array(buf) });
+    expect(put.status, `storage PUT: ${await put.text()}`).toBe(200);
     return t.body.attachmentId as string;
   }
 
@@ -228,7 +230,7 @@ describe('session pictures', () => {
     expect((await member.req('PATCH', `/sessions/${s.id}`, { iconUploadId: await iconUpload(member) })).status).toBe(403);
 
     const r = await owner.req('PATCH', `/sessions/${s.id}`, { iconUploadId: await iconUpload(owner) });
-    expect(r.status).toBe(200);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.session.iconUrl).toMatch(new RegExp(`/sessions/${s.id}/icon\\?v=`));
     const live = await member.waitFor('session:updated', (p) => p.id === s.id && p.iconUrl);
     expect(live.iconUrl).toBe(r.body.session.iconUrl);

@@ -3,7 +3,9 @@ import { env } from '../env';
 import { prisma } from '../lib/db';
 
 const httpUrl = env.LIVEKIT_URL.replace(/^ws/, 'http');
-export const roomService = new RoomServiceClient(httpUrl, env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+// Bounded (the SDK default is 10 s per call): moderation routes wait for these calls, so a
+// stalled LiveKit must not hold a mute/kick/ban response, or the broadcast after it, for long.
+export const roomService = new RoomServiceClient(httpUrl, env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET, { requestTimeout: 5 });
 export const webhookReceiver = new WebhookReceiver(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
 
 export const roomName = (sessionId: string, channelId: string) => `s_${sessionId}_c_${channelId}`;
