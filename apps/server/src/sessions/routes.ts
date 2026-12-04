@@ -32,6 +32,7 @@ import { joinSessionAsBot, removeBotFromSession, removeOwnersBotsFromSession } f
 import { rooms } from './hub';
 import { botRooms, refreshSessionBots } from '../bots/gateway';
 import { syncBotVoice } from '../bots/voice';
+import { deleteWebhookAccounts } from '../webhooks/routes';
 
 const sid = z.object({ id: z.string().uuid() });
 
@@ -373,7 +374,10 @@ export async function sessionRoutes(app: FastifyInstance) {
     await kickFromSessionVoice(id, userId);
     await hub().leave(id, userId);
     // A kicked bot leaves the session for good (it has no presence to drop); it can ask to join again.
-    if ((await prisma.user.findUnique({ where: { id: userId }, select: { isBot: true } }))?.isBot) await removeBotFromSession(app, id, userId);
+    const kicked = await prisma.user.findUnique({ where: { id: userId }, select: { isBot: true, isWebhook: true } });
+    // A kicked webhook is deleted (it can't come back by itself); a kicked bot loses its place.
+    if (kicked?.isWebhook) await deleteWebhookAccounts(app.io, { userId });
+    else if (kicked?.isBot) await removeBotFromSession(app, id, userId);
     return { ok: true };
   });
 

@@ -17,6 +17,7 @@ import { deleteRoom, roomName } from '../voice/livekit';
 import { clearAccessCache, getSessionRoles, isSessionBanned } from './access';
 import { botRooms, dropSessionForBots, reopenSessionForBots } from '../bots/gateway';
 import { kickBotsFromSessionVoice } from '../bots/voice';
+import { deleteWebhookAccountsTx } from '../webhooks/routes';
 
 export interface SocketData {
   userId: string;
@@ -349,7 +350,14 @@ export class SessionHub {
     await dropSessionForBots(this.io, sessionId);
 
     try {
-      await prisma.session.delete({ where: { id: sessionId } }); // cascades members, channels, messages, bans, attachments
+      // Webhook accounts belong to the session only: they go with it, in the same transaction and
+      // with its channels locked (webhook creation locks its channel), so none is left behind.
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "Session" WHERE id = ${sessionId}::uuid FOR UPDATE`;
+        await tx.$queryRaw`SELECT 1 FROM "Channel" WHERE "sessionId" = ${sessionId}::uuid FOR UPDATE`;
+        await deleteWebhookAccountsTx(tx, { sessionId });
+        await tx.session.delete({ where: { id: sessionId } }); // cascades members, channels, messages, bans, attachments
+      });
     } catch (err) {
       reopenSessionForBots(sessionId); // the session still exists: don't hide it from its bots forever
       throw err;

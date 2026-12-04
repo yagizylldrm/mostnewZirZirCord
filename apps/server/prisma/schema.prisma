@@ -85,11 +85,14 @@ model User {
   tokensRevokedAt DateTime?
   /// A bot account (owned by a person, see Bot). It can't sign in with a password.
   isBot           Boolean    @default(false)
+  /// A channel webhook's account (isBot too). Never signs in: it has no credentials.
+  isWebhook       Boolean    @default(false)
 
   refreshTokens RefreshToken[]
   spentRefreshTokens SpentRefreshToken[]
   botProfile         Bot?                @relation("BotUser")
   ownedBots          Bot[]               @relation("BotOwner")
+  webhook            Webhook?            @relation("WebhookUser")
   memberships   SessionMember[]
   ownedSessions Session[]       @relation("SessionOwner")
   messages      Message[]
@@ -261,6 +264,7 @@ model Channel {
   messages Message[]
   bans     ChannelBan[]
   mutes    ChannelMute[]
+  webhooks Webhook[]
   notify   ChannelNotify[]
 
   @@index([sessionId])
@@ -448,4 +452,26 @@ model AuditLog {
 
   @@index([sessionId, createdAt])
   @@index([actorId, createdAt])
+}
+
+/// An incoming webhook: outside services post into one text channel as this webhook's account.
+model Webhook {
+  id                 String    @id @default(uuid()) @db.Uuid
+  userId             String    @unique @db.Uuid
+  sessionId          String    @db.Uuid
+  channelId          String    @db.Uuid
+  createdById        String?   @db.Uuid
+  /// sha256 of the URL secret (the secret itself is shown once).
+  urlSecretHash      String    @unique
+  urlSecretLast4     String
+  /// GitHub-style HMAC secret, AES-256-GCM encrypted (it must be readable to check signatures).
+  signingSecretEnc   String?
+  signingSecretLast4 String?
+  lastUsedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  user               User      @relation("WebhookUser", fields: [userId], references: [id], onDelete: Cascade)
+  channel            Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@index([channelId])
+  @@index([sessionId])
 }

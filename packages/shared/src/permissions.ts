@@ -18,6 +18,7 @@ export type SessionAction =
   | 'session.timeout'
   | 'session.gifRating'
   | 'session.manageBots'
+  | 'session.manageWebhooks'
   | 'channel.createText'
   | 'channel.createVoice'
   | 'channel.kick'
@@ -41,6 +42,7 @@ const OWNER_ONLY: SessionAction[] = [
 export const ROLE_PERMISSIONS: { action: SessionAction; label: string }[] = [
   { action: 'session.editSettings', label: 'Edit session settings and picture' },
   { action: 'session.manageBots', label: 'Add, approve and remove bots' },
+  { action: 'session.manageWebhooks', label: 'Create and manage webhooks' },
   { action: 'channel.createText', label: 'Create text channels' },
   { action: 'channel.createVoice', label: 'Create voice channels' },
   { action: 'channel.manage', label: 'Edit and delete any channel' },

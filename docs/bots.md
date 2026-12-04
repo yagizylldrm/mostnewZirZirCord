@@ -93,6 +93,28 @@ bot.on('commandInvoke', (i) => i.name === 'roll' && i.reply(`🎲 ${1 + Math.flo
 
 See `packages/bot-sdk/examples/command-bot.ts`.
 
+## Webhooks
+Incoming webhooks let outside services post into one text channel. People with *Create and manage webhooks* add them in the channel's settings (at most 10 per channel). Each has its own account (a member shown with a WEBHOOK tag), which moderators can time out or ban like anyone.
+
+Two separate secrets:
+
+| Secret | What it is | Stored as |
+|---|---|---|
+| URL secret (`zzw_…`) | part of the webhook URL; whoever has the URL can post | sha256 only |
+| Signing secret (`zzs_…`, optional) | GitHub "Secret": deliveries to `…/github` must carry a matching `X-Hub-Signature-256` HMAC | AES-256-GCM, key derived from `JWT_SECRET` |
+
+Both are shown once (on create / rotate). Rotating the URL stops the old one at once. Request logs show webhook URLs as `/hooks/<id>/[secret]`.
+
+```bash
+curl -X POST "$WEBHOOK_URL" -H "Content-Type: application/json" -d '{"content":"Deploy finished ✅"}'
+```
+
+- No app header or login is needed (and none is accepted as identity). Wrong id or secret → 404; guessing is limited per IP; each webhook can post 30 times a minute, under the normal spam limits.
+- Webhook posts can mention members but never `@everyone`. GitHub texts never mention anyone.
+- GitHub: set the payload URL to `<webhook URL>/github`, content type `application/json`, and the signing secret as the Secret. Supported: push, issues, pull requests, releases, stars (`ping` is accepted silently).
+- Deleting the webhook, its channel or its session deletes its account; its old messages stay as "Deleted user".
+- Note: rotating `JWT_SECRET` makes existing signing secrets unreadable; create new ones afterwards.
+
 ## Voice
 A bot with `voice.connect` gets a LiveKit token from `POST /channels/:id/voice-token`, like a person, but:
 

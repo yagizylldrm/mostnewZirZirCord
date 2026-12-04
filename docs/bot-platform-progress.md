@@ -21,8 +21,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | 1 Bot core | merged | `feat/bots-core` / #27 | `98cf618` |
 | 2 Gateway, REST, SDK | merged | `feat/bots-gateway` / #28 | `2f2bbb2` |
 | 3 Voice bots | merged | `feat/bots-voice` / #29 | `deadd9a` |
-| 4 Slash commands | in progress | `feat/bots-commands` | |
-| 5 Webhooks | pending | | |
+| 4 Slash commands | merged | `feat/bots-commands` / #30 | `f489900` |
+| 5 Webhooks | in progress | `feat/bots-webhooks` | |
 | 6 Bot ecosystem | pending | | |
 
 ## Phase notes
@@ -173,7 +173,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - Review round 2: P1 deleted bots escaping re-checks, old credential getting the new generation, failing room call releasing the queue; P2 concurrent !join. Fixed; verification of `e4d57f9`: MERGE-OK. Suite 170/170 at merge.
 - Known limits: recording by a bot owner can't be prevented; `voice.listen` includes cameras/screens; removals wait for LiveKit if it is down (then repaired by the periodic check).
 
-### 4 Slash commands (in progress)
+### 4 Slash commands (#30, merged `f489900`)
 - Migration `20261206120000_bot_commands` (additive): `BotCommand` (botId+name, description, options JSON).
 - Bot: `PUT/GET /bots/@me/commands` (≤25 commands, ≤10 options, typed: string/integer/boolean/user, required first).
 - People: `GET /sessions/:id/commands` (only bots that currently work there), `POST /channels/:id/commands` (values checked; bot must see the channel and be connected) → `command:invoke` to the bot.
@@ -182,7 +182,18 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - SDK: `setCommands`, `commands`, `commandInvoke` event with `Interaction.reply()`; example `examples/command-bot.ts`.
 - Tests: `bot-commands.test.ts` (server), `commands.test.ts` (shared parsing/schemas); server 174/174, shared 69/69. Checked in the browser against a local dev server (separate `zirzircord_botsui` database): command list, `/roll 20`, ephemeral `/whoami`.
 
+- Review (Codex): round 1 — P1 ephemeral answers to callers who lost access, command lines published while discovery loads, silent bot switch; P2 concurrent list replacement, mentions for user options, ephemeral id collisions, dropped surplus args, missing answer-rule tests. Round 2 — P1 attachments publishing commands, timed-out bots answering privately; P2 stale session cache, double runs/draft loss, ephemeral answers lost on reload. Verifications — P1 private answers surviving account switch; P2 ordering, older-history cursor, auth-loss cleanup. All fixed; final verification of `3560977`: MERGE-OK.
+
+### 5 Webhooks (in progress)
+- Migration `20261207120000_webhooks` (additive): `User.isWebhook`, `Webhook` (URL secret hash, encrypted signing secret).
+- Permission `session.manageWebhooks` (owner, mods, custom roles). Web: channel settings → Webhooks (create, URL/secret shown once, rotate URL, add/remove signing secret, delete); WEBHOOK tag.
+- `POST /hooks/:id/:secret` (JSON `content`) and `/hooks/:id/:secret/github` (HMAC `X-Hub-Signature-256` with the separate signing secret, raw body). Open routes (no client header), 404 for wrong id/secret, per-IP guessing limit, 30/min per webhook, normal spam/ban/timeout rules, never `@everyone`, GitHub text never mentions.
+- Secrets: URL secret sha256 only; signing secret AES-256-GCM (HKDF from `JWT_SECRET`); request logs mask `/hooks/<id>/[secret]`; audit rows for create/rotate/remove/delete.
+- Cleanup: deleting a webhook, its channel or its session deletes its account.
+- Tests: `webhooks.test.ts`; server 183/183.
+
 ## Follow-ups (not blocking)
+- Caddy/proxy access logs on the server may record full webhook URLs (outside the app); mask or disable query/path logging there when enabling webhooks in production.
 - Mobile app: slash command picker and ephemeral answers (web only for now; mobile users still see bots' public answers).
 - Audio-only listening for bots: publisher-side subscription permissions in the people's clients (old clients wouldn't enforce) or an audio relay. Architecture decision for the user.
 - Required status checks on `main` (repository setting, the user's call).

@@ -7,6 +7,8 @@ import { authRoutes } from './auth/routes';
 import { BOT_TOKEN_RE, botFailures, hashBotToken, verifyBotToken } from './bots/auth';
 import { botRoutes } from './bots/routes';
 import { botCommandRoutes } from './bots/commands';
+import { webhookRoutes } from './webhooks/routes';
+import { maskWebhookUrl } from './webhooks/secrets';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
 import { env } from './env';
@@ -32,7 +34,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   const trustProxy = /^\d+$/.test(env.TRUST_PROXY)
     ? (_addr: string, hop: number) => hop < Number(env.TRUST_PROXY)
     : env.TRUST_PROXY !== 'false';
-  const app = Fastify({ logger: opts.logger ?? true, trustProxy, bodyLimit: 1024 * 1024 });
+  // Webhook URLs contain their secret: request logs show it masked.
+  const logger = (opts.logger ?? true)
+    ? { serializers: { req: (r: { method: string; url: string; ip?: string }) => ({ method: r.method, url: maskWebhookUrl(r.url), remoteAddress: r.ip }) } }
+    : false;
+  const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024 });
 
   await app.register(helmet, { crossOriginResourcePolicy: { policy: 'cross-origin' } });
   await app.register(cors, {
@@ -43,7 +49,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
 
   // Only our apps / website (see lib/client-check.ts). Images used in <img> tags,
   // the health check and LiveKit's signed webhook can't send the app header.
-  const OPEN_ROUTES = new Set(['/health', '/webhooks/livekit', '/users/:id/avatar', '/users/:id/banner', '/sessions/:id/icon']);
+  const OPEN_ROUTES = new Set(['/health', '/webhooks/livekit', '/hooks/:id/:secret', '/hooks/:id/:secret/github', '/users/:id/avatar', '/users/:id/banner', '/sessions/:id/icon']);
   app.decorateRequest('botClient', false);
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'OPTIONS') return;
@@ -141,6 +147,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(voiceWebhookRoutes);
   await app.register(botRoutes);
   await app.register(botCommandRoutes);
+  await app.register(webhookRoutes);
 
   app.addHook('onClose', async () => {
     hub.stop();
