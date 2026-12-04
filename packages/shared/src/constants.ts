@@ -129,3 +129,22 @@ export function shouldNotify(level: NotifyLevel, m: { mentionsMe: boolean; menti
       return false;
   }
 }
+
+/**
+ * What a bot may do. A bot's effective rights in a session are the scopes its owner requested,
+ * intersected with the scopes a session manager granted, intersected with the session's normal
+ * role permissions. Default deny: no scope, no access.
+ */
+export const BOT_SCOPES = ['messages.read', 'messages.write', 'members.read', 'voice.connect', 'voice.listen', 'voice.speak', 'moderation'] as const;
+export type BotScope = (typeof BOT_SCOPES)[number];
+export const BOT_SCOPE_INFO: Record<BotScope, string> = {
+  'messages.read': 'Read messages in the channels it can see',
+  'messages.write': 'Send messages',
+  'members.read': 'See the member list and who is online',
+  'voice.connect': 'Join voice channels',
+  'voice.listen': 'Hear what people say in voice (it could record it)',
+  'voice.speak': 'Talk or play audio in voice',
+  moderation: 'Use the moderation permissions its role has',
+};
+/** How many bots one account can own. */
+export const MAX_BOTS_PER_USER = 5;

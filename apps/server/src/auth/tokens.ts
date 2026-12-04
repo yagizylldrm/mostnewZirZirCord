@@ -17,6 +17,8 @@ export interface AuthContext {
   deviceHash: string;
   /** Access token issue time (ms since epoch). */
   issuedAt: number;
+  /** Bots only: owner and the scopes the owner requested (sessions grant a subset). */
+  bot?: { ownerId: string; scopes: string[] };
 }
 
 /** Device ids are never stored raw; only an HMAC (used for ban-evasion checks). */

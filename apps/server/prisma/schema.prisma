@@ -83,9 +83,13 @@ model User {
   deletedAt       DateTime?
   /// Access tokens issued before this moment are refused (password change, "sign out other devices").
   tokensRevokedAt DateTime?
+  /// A bot account (owned by a person, see Bot). It can't sign in with a password.
+  isBot           Boolean    @default(false)
 
   refreshTokens RefreshToken[]
   spentRefreshTokens SpentRefreshToken[]
+  botProfile         Bot?                @relation("BotUser")
+  ownedBots          Bot[]               @relation("BotOwner")
   memberships   SessionMember[]
   ownedSessions Session[]       @relation("SessionOwner")
   messages      Message[]
@@ -164,10 +168,17 @@ model Session {
   gifRating                 GifRating    @default(PG13)
 
   // Restrict: deleting a user must hand ownership over first (see users/deletion.ts).
+  /// Bots may ask to join with the code (off by default).
+  allowBots                 Boolean      @default(false)
+  /// A bot that asks to join waits for a manager's approval (on by default).
+  requireBotApproval        Boolean      @default(true)
+
   owner       User            @relation("SessionOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   members     SessionMember[]
   roles       SessionRole[]
   bans        SessionBan[]
+  bots        SessionBot[]
+  auditLogs   AuditLog[]
   channels    Channel[]
   attachments Attachment[]
 }
@@ -360,4 +371,67 @@ model Attachment {
 
   @@index([sessionId])
   @@index([messageId])
+}
+
+/// A bot account's settings. The bot itself is a User (isBot); its owner is a registered person.
+model Bot {
+  userId      String   @id @db.Uuid
+  ownerId     String   @db.Uuid
+  description String   @default("")
+  /// Scopes the owner asks for (see BOT_SCOPES). Sessions grant a subset.
+  scopes      String[]
+  createdAt   DateTime @default(now())
+  user        User     @relation("BotUser", fields: [userId], references: [id], onDelete: Cascade)
+  owner       User     @relation("BotOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  token       BotToken?
+  sessions    SessionBot[]
+
+  @@index([ownerId])
+}
+
+/// A bot's API token, stored only as a SHA-256 hash (it has 32 random bytes, so no slow hash is needed).
+model BotToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  botId      String    @unique @db.Uuid
+  tokenHash  String    @unique
+  last4      String
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  bot        Bot       @relation(fields: [botId], references: [userId], onDelete: Cascade)
+}
+
+enum SessionBotStatus {
+  PENDING
+  APPROVED
+}
+
+/// A bot's place in a session: asked to join (PENDING) or approved, with the scopes granted there.
+model SessionBot {
+  sessionId       String           @db.Uuid
+  botId           String           @db.Uuid
+  status          SessionBotStatus @default(PENDING)
+  requestedScopes String[]
+  grantedScopes   String[]         @default([])
+  approvedById    String?          @db.Uuid
+  createdAt       DateTime         @default(now())
+  session         Session          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  bot             Bot              @relation(fields: [botId], references: [userId], onDelete: Cascade)
+
+  @@id([sessionId, botId])
+  @@index([botId])
+}
+
+/// Security-relevant actions (bots for now). Never holds tokens, passwords or other secrets.
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  sessionId String?  @db.Uuid
+  actorId   String?  @db.Uuid
+  action    String
+  targetId  String?
+  meta      Json?
+  createdAt DateTime @default(now())
+  session   Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@index([actorId, createdAt])
 }

@@ -119,6 +119,15 @@ export function RoleBadge({ role }: { role: string }) {
   );
 }
 
+/** Small "BOT" tag shown next to bot accounts' names. */
+export function BotBadge() {
+  return (
+    <View style={{ backgroundColor: C.brand, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
+      <Text style={{ color: '#fff', fontSize: 9, fontWeight: '800' }}>BOT</Text>
+    </View>
+  );
+}
+
 /** Full-screen sheet used for settings/modals. */
 export function Sheet({ visible, title, onClose, children }: { visible: boolean; title: string; onClose: () => void; children: ReactNode }) {
   const insets = useSafeAreaInsets();

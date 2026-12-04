@@ -4,11 +4,13 @@ import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import { ZodError } from 'zod';
 import { authRoutes } from './auth/routes';
+import { BOT_TOKEN_RE, botFailures, hashBotToken, verifyBotToken } from './bots/auth';
+import { botRoutes } from './bots/routes';
 import { verifyAccessToken, assertUserActive } from './auth/tokens';
 import { channelRoutes } from './channels/routes';
 import { env } from './env';
 import { CLIENT_HEADER, checkClient, corsOriginAllowed, enforceClientCheck, isBotClient } from './lib/client-check';
-import { HttpError, unauthorized } from './lib/errors';
+import { HttpError, forbidden, unauthorized } from './lib/errors';
 import { clearAccessCache } from './sessions/access';
 import { gifRoutes } from './gifs/routes';
 import { messageRoutes } from './messages/routes';
@@ -44,8 +46,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   app.decorateRequest('botClient', false);
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'OPTIONS') return;
-    // Bot tokens arrive with Faz 1; until then the scheme is refused on every route.
-    if (req.headers.authorization?.startsWith('Bot ')) return reply.code(401).send({ error: 'unauthorized', message: 'Bot tokens are not accepted' });
+    // Bot tokens: refused everywhere while bots are off, and only for routes open to bots (default deny).
+    if (req.headers.authorization?.startsWith('Bot ')) {
+      if (!env.BOTS_ENABLED) return reply.code(401).send({ error: 'bots_disabled', message: 'Bots are not enabled on this server' });
+      if (!req.routeOptions.config?.bot) return reply.code(403).send({ error: 'bot_forbidden', message: 'Bots cannot use this endpoint' });
+    }
     // Bot clients follow their own rules on every route, the open ones included.
     const isBot = isBotClient(req.headers[CLIENT_HEADER]);
     if (!isBot && OPEN_ROUTES.has(req.routeOptions.url ?? '')) return;
@@ -62,7 +67,18 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     if (!enforceClientCheck()) return void req.log.warn({ origin: req.headers.origin, code: verdict.code }, 'client check failed (log only)');
     return reply.code(403).send({ error: verdict.code, message: verdict.message });
   });
-  await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
+  await app.register(rateLimit, {
+    max: 300,
+    timeWindow: '1 minute',
+    // Bots are limited per token (many bots can share one IP); people per IP.
+    keyGenerator: (req) => {
+      // Keyed by the token itself (normalised), so header spelling can't open new buckets;
+      // anything that isn't a well-formed token counts against the IP.
+      const h = req.headers.authorization;
+      const t = h?.startsWith('Bot ') ? h.slice(4).trim() : '';
+      return BOT_TOKEN_RE.test(t) ? `bot:${hashBotToken(t).slice(0, 32)}` : req.ip;
+    },
+  });
 
   const { io, hub } = createRealtime(app.server);
   app.decorate('io', io);
@@ -71,7 +87,18 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   app.decorate('authenticate', async (req) => {
     const header = req.headers.authorization;
     // Bot tokens arrive with Faz 1; until then (and whenever BOTS_ENABLED is false) they are refused.
-    if (header?.startsWith('Bot ')) throw unauthorized('Bot tokens are not accepted');
+    if (header?.startsWith('Bot ')) {
+      // Wrong tokens are limited per IP too: guessing costs a database read each time.
+      if (botFailures.blocked(req.ip)) throw new HttpError(429, 'rate_limited', 'Too many invalid bot tokens, slow down');
+      const ctx = await verifyBotToken(header.slice(4).trim());
+      if (!ctx) {
+        botFailures.hit(req.ip);
+        throw unauthorized('Invalid bot token');
+      }
+      if (!req.routeOptions.config?.bot) throw forbidden('Bots cannot use this endpoint', 'bot_forbidden');
+      req.auth = ctx;
+      return;
+    }
     if (!header?.startsWith('Bearer ')) throw unauthorized();
     // A bot client must authenticate as a bot, never with a person's token.
     if (req.botClient) throw unauthorized('Bots must use a bot token');
@@ -111,6 +138,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(uploadRoutes);
   await app.register(stickerRoutes);
   await app.register(voiceWebhookRoutes);
+  await app.register(botRoutes);
 
   app.addHook('onClose', async () => {
     hub.stop();

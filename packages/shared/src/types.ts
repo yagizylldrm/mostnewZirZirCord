@@ -18,6 +18,8 @@ export interface PublicUser {
   isGuest: boolean;
   /** A closed guest account: kept only so its old messages still show a name. Hide it from member lists. */
   isDeleted: boolean;
+  /** A bot account (shown with a BOT badge). Missing on servers before bots. */
+  isBot?: boolean;
 }
 
 /** The signed-in user's own profile (includes private fields). */
@@ -39,6 +41,10 @@ export interface SessionSettings {
   membersCanCreateVoice: boolean;
   accountsOnly: boolean;
   membersCanMentionEveryone: boolean;
+  /** Bots may ask to join with the session code (off by default). */
+  allowBots?: boolean;
+  /** A bot that asks to join waits for a session manager's approval (on by default). */
+  requireBotApproval?: boolean;
 }
 
 export interface SessionDTO extends SessionSettings {
@@ -249,4 +255,26 @@ export interface ApiErrorBody {
 export interface VoiceFlags {
   muted: boolean;
   deafened: boolean;
+}
+
+/** One of my bots (owner's view). The token itself is only ever shown once, when made. */
+export interface BotDTO {
+  user: PublicUser;
+  ownerId: string;
+  description: string;
+  /** Scopes the owner asks for. Sessions grant a subset. */
+  scopes: string[];
+  /** Last 4 characters of the current token, to tell tokens apart. */
+  tokenLast4: string | null;
+  createdAt: string;
+}
+
+/** A bot in a session (managers' view). */
+export interface SessionBotDTO {
+  bot: PublicUser;
+  ownerId: string;
+  status: 'PENDING' | 'APPROVED';
+  requestedScopes: string[];
+  grantedScopes: string[];
+  createdAt: string;
 }

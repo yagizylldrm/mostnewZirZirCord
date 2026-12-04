@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ROLE_PERMISSION_ACTIONS } from './permissions';
 import { nameProblem } from './names';
-import { ATTACHMENT_KINDS, AUDIO_PRESETS, LIMITS, NOTIFY_LEVELS, PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_MIMES, GIF_RATINGS, STATUSES, TIMEOUT_MINUTES } from './constants';
+import { BOT_SCOPES, ATTACHMENT_KINDS, AUDIO_PRESETS, LIMITS, NOTIFY_LEVELS, PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_MIMES, GIF_RATINGS, STATUSES, TIMEOUT_MINUTES } from './constants';
 
 const name = (max: number) => z.string().trim().min(1).max(max);
 /** A name people call themselves: at least 6 characters, no spaces or invisible characters. */
@@ -102,6 +102,8 @@ export const updateSessionSchema = z.object({
   iconUploadId: z.string().uuid().nullable().optional(),
   /** Highest GIF rating allowed (owner only). */
   gifRating: z.enum(GIF_RATINGS).optional(),
+  allowBots: z.boolean().optional(),
+  requireBotApproval: z.boolean().optional(),
 });
 
 export const timeoutSchema = z.object({
@@ -210,3 +212,20 @@ export const updateRoleSchema = createRoleSchema.partial();
 /** Role ids, highest first. */
 export const roleOrderSchema = z.object({ roleIds: z.array(z.string().uuid()).max(100) });
 export const memberRolesSchema = z.object({ roleIds: z.array(z.string().uuid()).max(100) });
+
+const botScopes = z.array(z.enum(BOT_SCOPES)).max(BOT_SCOPES.length).transform((a) => [...new Set(a)]);
+
+export const createBotSchema = z.object({
+  displayName: personName(LIMITS.displayName),
+  description: z.string().trim().max(200).default(''),
+  scopes: botScopes,
+});
+
+export const updateBotSchema = z.object({
+  displayName: personName(LIMITS.displayName).optional(),
+  description: z.string().trim().max(200).optional(),
+  scopes: botScopes.optional(),
+});
+
+/** Granting scopes to a bot in a session (a subset of what it requested). */
+export const grantBotSchema = z.object({ scopes: botScopes });

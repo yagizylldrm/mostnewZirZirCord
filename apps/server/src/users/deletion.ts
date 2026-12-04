@@ -1,4 +1,5 @@
-import { forgetActiveUser, forgetKnownDevices } from '../auth/tokens';
+import { forgetActiveUser, forgetKnownDevices, withUserAuthLock } from '../auth/tokens';
+import { forgetBot } from '../bots/auth';
 import { env } from '../env';
 import { prisma } from '../lib/db';
 import { withLock } from '../lib/redis';
@@ -25,7 +26,8 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
     if (!session || session.ownerId !== userId) return null;
     const others = await prisma.sessionMember.findMany({
       // deletedAt: guests closed by an older server version (they only linger to name old messages).
-      where: { sessionId, userId: { not: userId }, user: { deletedAt: null } },
+      // Bots never inherit a session.
+      where: { sessionId, userId: { not: userId }, user: { deletedAt: null, isBot: false } },
       include: memberInclude,
       orderBy: [{ role: 'asc' }, { firstVisitedAt: 'asc' }], // Role enum order OWNER, MOD, MEMBER → mods first
     });
@@ -66,6 +68,15 @@ async function handOverSession(ctx: Ctx, sessionId: string, userId: string) {
 export async function deleteUserAccount(ctx: Ctx, userId: string) {
   const user = await prisma.user.findUnique({ where: { id: userId }, include: { memberships: true } });
   if (!user) return;
+  if (user.isBot) {
+    // A bot's token stops working before anything else (and its cached lookup with it).
+    await prisma.botToken.deleteMany({ where: { botId: userId } });
+    forgetBot(userId);
+  }
+
+  // 0. A person's bots go with them (tokens, session places and memberships included).
+  const bots = await prisma.bot.findMany({ where: { ownerId: userId }, select: { userId: true } });
+  for (const b of bots) await deleteUserAccount(ctx, b.userId);
 
   // 1. Leave every session and voice room. (Empty temporary sessions close here.)
   for (const m of user.memberships) {
@@ -93,7 +104,18 @@ export async function deleteUserAccount(ctx: Ctx, userId: string) {
   // 4. The account itself. Cascades tokens, memberships, stickers; messages keep a null author.
   //    Session/channel bans are kept on purpose: their device hashes still block evasion.
   const sessionIds = (await prisma.sessionMember.findMany({ where: { userId }, select: { sessionId: true } })).map((m) => m.sessionId);
-  await prisma.user.delete({ where: { id: userId } });
+  //    Under the owner lock bot creation takes: a bot created after step 0 is found here and
+  //    deleted first, so none is left behind without an owner.
+  for (let attempt = 0; ; attempt++) {
+    const late = await withUserAuthLock(userId, async (tx) => {
+      const left = await tx.bot.findMany({ where: { ownerId: userId }, select: { userId: true } });
+      if (!left.length) await tx.user.delete({ where: { id: userId } });
+      return left;
+    });
+    if (!late.length) break;
+    if (attempt >= 3) throw new Error('account deletion: bots kept appearing');
+    for (const b of late) await deleteUserAccount(ctx, b.userId);
+  }
   forgetActiveUser(userId);
   await forgetKnownDevices(userId).catch(() => {});
   clearAccessCache();

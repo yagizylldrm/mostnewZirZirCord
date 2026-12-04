@@ -5,19 +5,23 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Avatar, Button, Field, Modal, RoleBadge, ToggleRow, cx, inputCls } from '../components/ui';
 import { SessionPicture } from '../components/SessionPicture';
 import { RolesSettings } from './RolesSettings';
+import { SessionBots } from './SessionBots';
 import { copyText } from '../lib/format';
 import { closeModal, useApp, zz } from '../lib/zz';
 
-type Tab = 'overview' | 'members' | 'roles' | 'bans' | 'channelBans';
+type Tab = 'overview' | 'members' | 'roles' | 'bots' | 'bans' | 'channelBans';
 
 export function SessionSettingsModal() {
   const { view, me } = useApp((s) => ({ view: s.sessions[s.activeSessionId!], me: s.me! }));
-  const [tab, setTab] = useState<Tab>('overview');
+  const canEdit = !!view && can(myActor(view, me.id), 'session.editSettings');
+  const [tab, setTab] = useState<Tab>(canEdit ? 'overview' : 'bots');
   if (!view) return null;
-  const tabs: [Tab, string][] = [
+  // Someone who may only manage bots sees just that tab.
+  const tabs: [Tab, string][] = !canEdit ? [['bots', 'Bots']] : [
     ['overview', 'Overview'],
     ['members', 'Members & mods'],
     ...(can(myActor(view, me.id), 'session.manageRoles') ? ([['roles', 'Roles']] as [Tab, string][]) : []),
+    ...(can(myActor(view, me.id), 'session.manageBots') ? ([['bots', 'Bots']] as [Tab, string][]) : []),
     ['bans', 'Session bans'],
     ['channelBans', 'Channel bans'],
   ];
@@ -39,6 +43,7 @@ export function SessionSettingsModal() {
           {tab === 'overview' && <Overview />}
           {tab === 'members' && <Members />}
           {tab === 'roles' && <RolesSettings view={view} />}
+          {tab === 'bots' && <SessionBots session={view.session} />}
           {tab === 'bans' && <Bans />}
           {tab === 'channelBans' && <ChannelBans />}
         </div>

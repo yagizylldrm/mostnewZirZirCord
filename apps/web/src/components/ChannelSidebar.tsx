@@ -41,6 +41,8 @@ export function ChannelSidebar() {
   const { session, myRole, channels, presence } = view;
   const meActor = myActor(view, me.id);
   const isMod = can(meActor, 'session.editSettings');
+  // Bot managers without other settings rights still reach the Bots tab.
+  const canOpenSettings = isMod || can(meActor, 'session.manageBots');
   const text = channels.filter((c) => c.type === 'TEXT');
   const voice = channels.filter((c) => c.type === 'VOICE');
   const hostName = presence.hostId ? memberName(view, presence.hostId) : '—';
@@ -72,7 +74,7 @@ export function ChannelSidebar() {
           <>
             <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
             <div className="absolute inset-x-2 top-12 z-20 space-y-0.5 rounded-lg bg-elev p-1.5 text-sm shadow-xl">
-              {isMod && (
+              {canOpenSettings && (
                 <MenuItem icon={<Settings size={15} />} onClick={() => (setMenu(false), openModal({ type: 'sessionSettings' }))}>
                   Session settings
                 </MenuItem>

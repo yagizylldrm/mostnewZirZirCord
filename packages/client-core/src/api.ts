@@ -2,6 +2,8 @@ import type {
   AuthResponse,
   AuthTokens,
   BanDTO,
+  BotDTO,
+  SessionBotDTO,
   ChannelDTO,
   CreateChannelInput,
   CreateUploadInput,
@@ -446,6 +448,34 @@ export class ApiClient {
   async joinSession(code: string) {
     return (await this.request<{ session: SessionDTO }>('POST', '/sessions/join', { code })).session;
   }
+  // --------------------------------------------------------------- bots
+  listBots() {
+    return this.request<{ bots: BotDTO[] }>('GET', '/me/bots').then((r) => r.bots);
+  }
+  /** The token is only in this answer: show it once and let the owner copy it. */
+  createBot(input: { displayName: string; description?: string; scopes: string[] }) {
+    return this.request<{ bot: BotDTO; token: string }>('POST', '/me/bots', input);
+  }
+  updateBot(id: string, input: { displayName?: string; description?: string; scopes?: string[] }) {
+    return this.request<{ bot: BotDTO }>('PATCH', `/me/bots/${id}`, input).then((r) => r.bot);
+  }
+  rotateBotToken(id: string) {
+    return this.request<{ bot: BotDTO; token: string }>('POST', `/me/bots/${id}/token`);
+  }
+  deleteBot(id: string) {
+    return this.request('DELETE', `/me/bots/${id}`);
+  }
+  sessionBots(sessionId: string) {
+    return this.request<{ bots: SessionBotDTO[] }>('GET', `/sessions/${sessionId}/bots`).then((r) => r.bots);
+  }
+  /** Approves a waiting bot or changes what it may do (a subset of what it asked for). */
+  grantSessionBot(sessionId: string, botId: string, scopes: string[]) {
+    return this.request('POST', `/sessions/${sessionId}/bots/${botId}/grant`, { scopes });
+  }
+  removeSessionBot(sessionId: string, botId: string) {
+    return this.request('DELETE', `/sessions/${sessionId}/bots/${botId}`);
+  }
+
   async updateSession(id: string, input: UpdateSessionInput) {
     return (await this.request<{ session: SessionDTO }>('PATCH', `/sessions/${id}`, input)).session;
   }

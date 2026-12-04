@@ -34,6 +34,7 @@ export function toPublicUser(u: User): PublicUser {
     status: u.status,
     isGuest: u.isGuest,
     isDeleted: u.deletedAt !== null,
+    isBot: u.isBot,
   };
 }
 
@@ -53,6 +54,8 @@ export function toSessionDTO(s: Session): SessionDTO {
     membersCanCreateVoice: s.membersCanCreateVoice,
     accountsOnly: s.accountsOnly,
     membersCanMentionEveryone: s.membersCanMentionEveryone,
+    allowBots: s.allowBots,
+    requireBotApproval: s.requireBotApproval,
     createdAt: s.createdAt.toISOString(),
     iconUrl: keyedUrl(`sessions/${s.id}/icon`, s.iconKey),
     iconStaticUrl: keyedUrl(`sessions/${s.id}/icon`, s.iconStaticKey ?? s.iconKey, !!s.iconStaticKey),

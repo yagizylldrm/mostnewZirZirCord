@@ -10,7 +10,7 @@ import { Composer } from './Composer';
 import { EmojiPicker } from './EmojiPicker';
 import { GifView } from './GifView';
 import { FormattedText } from './FormattedText';
-import { Avatar, ContextMenu, type ContextMenuItem, IconButton, cx } from './ui';
+import { Avatar, BotBadge, ContextMenu, type ContextMenuItem, IconButton, cx } from './ui';
 
 /** For editing: tokens → "@Name"; on save, names of mentioned members → tokens again. */
 function tokensToNames(content: string, view: Parameters<typeof memberName>[0]) {
@@ -303,6 +303,7 @@ function MessageRow(p: {
             <button onClick={openProfile} className={cx('font-semibold hover:underline', roleColor)} style={customColor ? { color: customColor } : undefined}>
               {name}
             </button>
+            {author?.user.isBot && <BotBadge />}
             <span className="text-xs text-faint">{formatTime(p.m.createdAt)}</span>
           </div>
         )}
