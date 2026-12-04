@@ -41,9 +41,11 @@ export async function applyServerMute(app: App, sessionId: string, userId: strin
     data: { serverMuted: muted },
     include: memberInclude,
   });
+  // The database is the source of truth (new voice tokens read it), so tell the session right
+  // away; LiveKit enforcement for anyone already in a voice room follows and can't delay it.
+  app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
   const voice = await prisma.channel.findMany({ where: { sessionId, type: 'VOICE' }, select: { id: true } });
   await Promise.all(voice.map((c) => setMicAllowed(roomName(sessionId, c.id), userId, !muted)));
-  app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
 }
 const sidUid = z.object({ id: z.string().uuid(), userId: z.string().uuid() });
 

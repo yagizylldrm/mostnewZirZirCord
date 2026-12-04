@@ -1,0 +1,21 @@
+import { describe, expect, it } from 'vitest';
+import { testDatabaseUrl, testRedisUrl, UnsafeTestTargetError } from './test-env';
+
+describe('test database and Redis targets', () => {
+  it('derives a *_test database and Redis index 15 from the dev settings', () => {
+    const env = { DATABASE_URL: 'postgresql://zirzir:zirzir@localhost:5432/zirzircord', REDIS_URL: 'redis://localhost:6379' };
+    expect(new URL(testDatabaseUrl(env)).pathname).toBe('/zirzircord_test');
+    expect(new URL(testRedisUrl(env)).pathname).toBe('/15');
+  });
+
+  it('refuses anything that is not on this machine', () => {
+    expect(() => testDatabaseUrl({ DATABASE_URL: 'postgresql://u:p@db.example.supabase.co:5432/postgres' })).toThrow(UnsafeTestTargetError);
+    expect(() => testRedisUrl({ REDIS_URL: 'redis://10.0.0.5:6379' })).toThrow(UnsafeTestTargetError);
+  });
+
+  it('refuses explicit targets that look like real data', () => {
+    expect(() => testDatabaseUrl({ TEST_DATABASE_URL: 'postgresql://u:p@127.0.0.1:5432/zirzircord' })).toThrow(UnsafeTestTargetError);
+    expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://127.0.0.1:6379/0' })).toThrow(UnsafeTestTargetError);
+    expect(() => testRedisUrl({ TEST_REDIS_URL: 'redis://127.0.0.1:6379' })).toThrow(UnsafeTestTargetError);
+  });
+});

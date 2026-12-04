@@ -6,9 +6,17 @@ import { assertUserActive, verifyAccessToken } from '../auth/tokens';
 import { prisma } from '../lib/db';
 import { type IO, rooms, SessionHub } from '../sessions/hub';
 
-function toAckError(err: unknown) {
+/**
+ * Turns a handler failure into an ack. Unexpected ones are logged with the event name and,
+ * for Prisma errors, the error code and target (P2025 = row gone, P2002 = unique clash, …),
+ * so a one-off failure in the logs says what failed without a stack trace to decode.
+ */
+export function toAckError(err: unknown, event: string) {
   if (err instanceof HttpError) return { ok: false as const, error: err.code, message: err.message };
-  console.error('[socket] unexpected error', err);
+  const e = err as { name?: unknown; code?: unknown; meta?: unknown } | null;
+  const code = typeof e?.code === 'string' ? e.code : undefined;
+  const detail = code ? ` ${String(e?.name ?? 'Error')} ${code}${e?.meta ? ` ${JSON.stringify(e.meta)}` : ''}` : '';
+  console.error(`[socket] unexpected error in ${event}:${detail}`, err);
   return { ok: false as const, error: 'internal', message: 'Something went wrong' };
 }
 
@@ -105,7 +113,7 @@ export function createRealtime(httpServer: HttpServer) {
         if (typeof sessionId !== 'string') throw new HttpError(400, 'bad_request', 'sessionId required');
         ack({ ok: true, data: await hub.enter(sessionId, userId, socket.data.deviceHash, socket.id) });
       } catch (err) {
-        ack(toAckError(err));
+        ack(toAckError(err, 'session:enter'));
       }
     });
 
@@ -114,7 +122,7 @@ export function createRealtime(httpServer: HttpServer) {
         await hub.leave(sessionId, userId);
         ack?.({ ok: true, data: null });
       } catch (err) {
-        ack?.(toAckError(err));
+        ack?.(toAckError(err, 'session:exit'));
       }
     });
 
