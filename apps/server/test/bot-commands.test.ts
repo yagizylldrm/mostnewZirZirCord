@@ -3,6 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ZirZirBot, type Interaction } from '../../../packages/bot-sdk/src';
 import { env } from '../src/env';
+import { prisma } from '../src/lib/db';
+import { redis } from '../src/lib/redis';
+import { clearAccessCache } from '../src/sessions/access';
 import { Client, startServer, validName } from './helpers';
 
 let app: FastifyInstance;
@@ -122,6 +125,60 @@ describe('slash commands', () => {
     await other.exit(s.id);
     await owner.exit(s.id);
     await intruder.owner.exit(intruder.s.id);
+  });
+
+  it('public answers follow the normal message rules (mentions, timeouts, spam limits)', async () => {
+    const { owner, s, text, bot } = await setup('CmdRules', ['messages.write']);
+    const run = async () => {
+      const got = nextInvoke(bot);
+      await owner.req('POST', `/channels/${text.id}/commands`, { botId: bot.user!.id, name: 'roll', options: { sides: 6 } });
+      return got;
+    };
+    let i = await run();
+    const m = await i.reply(`@everyone hi <@${randomUUID()}> <@${owner.userId}>`);
+    expect(m!.mentionsEveryone).toBe(false); // members can't ping everyone here
+    expect(m!.content).not.toContain('@everyone');
+    expect(m!.mentions).toEqual([owner.userId]); // outsiders dropped
+
+    await prisma.sessionMember.update({ where: { sessionId_userId: { sessionId: s.id, userId: bot.user!.id } }, data: { timeoutUntil: new Date(Date.now() + 60_000) } });
+    clearAccessCache();
+    await expect(i.reply('while timed out')).rejects.toMatchObject({ code: 'timed_out' });
+    await prisma.sessionMember.update({ where: { sessionId_userId: { sessionId: s.id, userId: bot.user!.id } }, data: { timeoutUntil: null } });
+    clearAccessCache();
+
+    i = await run();
+    await redis.set(`spam:msg:${s.id}:${bot.user!.id}`, '100', 'PX', 60_000);
+    // 429 + an automatic timeout (the SDK's retry then meets the timeout itself).
+    await expect(i.reply('too fast')).rejects.toMatchObject({ code: 'timed_out' });
+    expect((await prisma.sessionMember.findUniqueOrThrow({ where: { sessionId_userId: { sessionId: s.id, userId: bot.user!.id } } })).timeoutUntil).not.toBeNull();
+    await owner.exit(s.id);
+  });
+
+  it('an ephemeral answer never reaches a caller who lost access', async () => {
+    const { owner, s, text, bot } = await setup('CmdLost', ['messages.write']);
+    const caller = await person('CmdCaller');
+    await caller.req('POST', '/sessions/join', { code: s.code });
+    await caller.enter(s.id);
+    const got = nextInvoke(bot);
+    await caller.req('POST', `/channels/${text.id}/commands`, { botId: bot.user!.id, name: 'roll', options: { sides: 6 } });
+    const i = await got;
+    expect((await owner.req('POST', `/channels/${text.id}/bans/${caller.userId}`, {})).status).toBe(200);
+    caller.clearEvents();
+    await expect(i.reply('secret', { ephemeral: true })).rejects.toMatchObject({ code: 'caller_gone' });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(caller.events.some(([e]) => e === 'command:response')).toBe(false);
+    await owner.exit(s.id);
+  });
+
+  it('concurrent command list replacements never merge', async () => {
+    const { owner, s, bot } = await setup('CmdRace', [], false);
+    const list = (p: string) => Array.from({ length: 25 }, (_, n) => ({ name: `${p}${n}`, description: 'x', options: [] }));
+    await bot.setCommands([]);
+    await Promise.all([bot.setCommands(list('a')), bot.setCommands(list('b'))]);
+    const names = (await bot.commands()).map((c) => c.name[0]);
+    expect(names).toHaveLength(25);
+    expect(new Set(names).size).toBe(1);
+    await owner.exit(s.id);
   });
 
   it('offline bots, banned channels and bots calling commands are refused', async () => {

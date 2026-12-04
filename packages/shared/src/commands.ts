@@ -10,25 +10,34 @@ export function splitCommandArgs(input: string): string[] {
   return out;
 }
 
+/** Thrown when the words after "/name" don't fit the command. */
+export class CommandArgsError extends Error {}
+
 /**
  * Parses what follows "/name" in the composer into option values (as text; the server checks
  * types). `key:value` pairs set options by name; other words fill the options in order, and the
- * last text option takes the rest of the line.
+ * last text option takes the rest of the line. Words that fit nowhere are an error (never dropped).
  */
 export function parseCommandArgs(rest: string, options: BotCommandOptionDTO[]): Record<string, string> {
-  const values: Record<string, string> = {};
+  const values: Record<string, string> = Object.create(null);
   const positional: string[] = [];
+  const isOption = (name: string) => options.some((o) => o.name === name);
   for (const tok of splitCommandArgs(rest)) {
     const kv = /^([a-z0-9][a-z0-9_-]{0,31}):(.*)$/s.exec(tok);
-    if (kv && options.some((o) => o.name === kv[1])) values[kv[1]] = kv[2];
-    else positional.push(tok);
+    if (kv && isOption(kv[1])) {
+      if (Object.hasOwn(values, kv[1])) throw new CommandArgsError(`"${kv[1]}" is given twice`);
+      values[kv[1]] = kv[2];
+    } else positional.push(tok);
   }
-  const free = options.filter((o) => values[o.name] === undefined);
-  free.forEach((o, i) => {
-    if (i >= positional.length) return;
-    const last = i === free.length - 1 && o.type === 'string';
+  const free = options.filter((o) => !Object.hasOwn(values, o.name));
+  let i = 0;
+  for (const o of free) {
+    if (i >= positional.length) break;
+    const last = o === free[free.length - 1] && o.type === 'string';
     values[o.name] = last ? positional.slice(i).join(' ') : positional[i];
-  });
+    i = last ? positional.length : i + 1;
+  }
+  if (i < positional.length) throw new CommandArgsError(`Too many values: "${positional.slice(i).join(' ')}" doesn't fit any option`);
   return values;
 }
 

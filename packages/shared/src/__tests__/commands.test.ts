@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCommandArgs, splitCommandLine } from '../commands';
+import { CommandArgsError, parseCommandArgs, splitCommandLine } from '../commands';
 import { invokeCommandSchema, setBotCommandsSchema } from '../schemas';
 
 const opts = [
@@ -16,9 +16,17 @@ describe('slash command parsing', () => {
   });
 
   it('fills options by name or in order; the last text option takes the rest', () => {
-    expect(parseCommandArgs('20 big one', opts)).toEqual({ sides: '20', label: 'big one' });
-    expect(parseCommandArgs('label:"a b" 12', opts)).toEqual({ label: 'a b', sides: '12' });
-    expect(parseCommandArgs('', opts)).toEqual({});
+    expect({ ...parseCommandArgs('20 big one', opts) }).toEqual({ sides: '20', label: 'big one' });
+    expect({ ...parseCommandArgs('label:"a b" 12', opts) }).toEqual({ label: 'a b', sides: '12' });
+    expect({ ...parseCommandArgs('', opts) }).toEqual({});
+  });
+
+  it('never drops words: surplus or repeated values are errors', () => {
+    const intOnly = [opts[0]];
+    expect(() => parseCommandArgs('20 unexpected:1', intOnly)).toThrow(CommandArgsError);
+    expect(() => parseCommandArgs('sides:1 sides:2', intOnly)).toThrow(CommandArgsError);
+    const proto = [{ name: 'constructor', description: 'd', type: 'string' as const, required: false }];
+    expect(parseCommandArgs('hello', proto).constructor).toBe('hello');
   });
 
   it('command lists: unique names, required options first, limits', () => {

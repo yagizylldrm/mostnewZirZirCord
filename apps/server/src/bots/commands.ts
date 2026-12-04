@@ -48,9 +48,10 @@ const toCommandDTO = (c: { name: string; description: string; options: unknown }
 export async function validateOptions(sessionId: string, options: BotCommandOptionDTO[], values: Record<string, string | number | boolean>) {
   const known = new Map(options.map((o) => [o.name, o]));
   for (const k of Object.keys(values)) if (!known.has(k)) throw badRequest(`Unknown option "${k}"`, 'bad_option');
-  const out: Record<string, string | number | boolean> = {};
+  // No prototype: option names like "constructor" are plain keys here.
+  const out: Record<string, string | number | boolean> = Object.create(null);
   for (const o of options) {
-    const v = values[o.name];
+    const v = Object.hasOwn(values, o.name) ? values[o.name] : undefined;
     if (v === undefined || v === '') {
       if (o.required) throw badRequest(`"${o.name}" is required`, 'bad_option');
       continue;
@@ -98,10 +99,12 @@ export async function botCommandRoutes(app: FastifyInstance) {
     botsOnly(req);
     const { commands } = setBotCommandsSchema.parse(req.body);
     const botId = req.auth.userId;
-    await prisma.$transaction([
-      prisma.botCommand.deleteMany({ where: { botId } }),
-      prisma.botCommand.createMany({ data: commands.map((c) => ({ botId, name: c.name, description: c.description, options: c.options })) }),
-    ]);
+    // Under the bot's row lock: concurrent replacements run one after the other (never merged).
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Bot" WHERE "userId" = ${botId}::uuid FOR UPDATE`;
+      await tx.botCommand.deleteMany({ where: { botId } });
+      await tx.botCommand.createMany({ data: commands.map((c) => ({ botId, name: c.name, description: c.description, options: c.options })) });
+    });
     await audit({ actorId: botId, action: 'bot.commands_set', targetId: botId, meta: { names: commands.map((c) => c.name) } });
     return { commands: commands.map(toCommandDTO) };
   });
@@ -184,6 +187,9 @@ export async function botCommandRoutes(app: FastifyInstance) {
     const bot = await prisma.user.findUniqueOrThrow({ where: { id: ix.botId } });
 
     if (body.ephemeral) {
+      // The caller must still be allowed to see this channel (not removed, banned or channel-banned since).
+      const caller = await requireChannelAccess(ix.channelId, ix.userId).catch(() => null);
+      if (!caller) throw forbidden('The person who ran this command can no longer see this channel', 'caller_gone');
       app.io.to(rooms.user(ix.userId)).emit('command:response', { interactionId: id, channelId: ix.channelId, bot: toPublicUser(bot), content: body.content });
       return { ok: true };
     }

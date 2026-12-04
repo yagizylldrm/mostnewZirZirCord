@@ -1,4 +1,4 @@
-import { LIMITS, canMentionEveryone, mentionToken, parseCommandArgs, parseFormat, splitCommandLine, type SessionCommandDTO } from '@zirzircord/shared';
+import { CommandArgsError, LIMITS, canMentionEveryone, mentionToken, parseCommandArgs, parseFormat, splitCommandLine, type SessionCommandDTO } from '@zirzircord/shared';
 import { listedMembers, memberName, type OutgoingFile, myActor } from '@zirzircord/client-core';
 import type { MessageDTO } from '@zirzircord/shared';
 import { FileText, Mic, PlusCircle, Send, Smile, Square, Sticker, Trash2, X } from 'lucide-react';
@@ -88,15 +88,30 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   // Slash commands of the session's bots: loaded when a line starts with "/", refreshed after a minute.
   const [commands, setCommands] = useState<{ list: SessionCommandDTO[]; at: number } | null>(null);
   const [cmdIndex, setCmdIndex] = useState(0);
+  const loadingCommands = useRef<Promise<SessionCommandDTO[]> | null>(null);
+  /** Command name → the bot whose command was picked from the list (never switched silently). */
   const chosenBot = useRef(new Map<string, string>());
-  useEffect(() => setCommands(null), [p.sessionId]);
-  const loadCommands = () => {
-    if (commands && Date.now() - commands.at < 60_000) return;
-    setCommands({ list: commands?.list ?? [], at: Date.now() });
-    zz.api.sessionCommands(p.sessionId).then(
-      (list) => setCommands({ list, at: Date.now() }),
-      () => setCommands(null),
+  useEffect(() => {
+    setCommands(null);
+    loadingCommands.current = null;
+    chosenBot.current.clear();
+  }, [p.sessionId]);
+  const loadCommands = (force = false): Promise<SessionCommandDTO[]> => {
+    if (!force && commands && Date.now() - commands.at < 60_000) return Promise.resolve(commands.list);
+    if (loadingCommands.current) return loadingCommands.current;
+    const sessionId = p.sessionId;
+    const run = zz.api.sessionCommands(sessionId).then(
+      (list) => {
+        if (sessionId === p.sessionId) setCommands({ list, at: Date.now() });
+        return list;
+      },
+      (err) => {
+        throw err;
+      },
     );
+    loadingCommands.current = run;
+    void run.finally(() => (loadingCommands.current = null)).catch(() => {});
+    return run;
   };
   const cmdQuery = /^\/([a-z0-9_-]*)$/.exec(text)?.[1];
   const cmdSuggestions = cmdQuery !== undefined && commands ? commands.list.filter((c) => c.name.startsWith(cmdQuery)).slice(0, 8) : [];
@@ -108,16 +123,45 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
     setText(`/${c.name} `);
     setCmdIndex(0);
   };
-  /** "/name args" for a known command → run it; anything else is a normal message. */
-  const runCommandLine = (line: string) => {
-    const parts = splitCommandLine(line);
-    if (!parts || !commands) return false;
-    const matches = commands.list.filter((c) => c.name === parts.name);
-    if (!matches.length) return false;
-    const cmd = matches.find((c) => c.bot.id === chosenBot.current.get(parts.name)) ?? matches[0];
+  /**
+   * Runs "/name args" as a bot command. Never turns it into a public message: unknown commands,
+   * an ambiguous name, a changed command list or bad values keep the draft and say why.
+   * ("//text" sends "/text" as a normal message.)
+   */
+  const runCommandLine = async (line: string) => {
+    const parts = splitCommandLine(line)!;
+    let list: SessionCommandDTO[];
+    try {
+      list = await loadCommands();
+    } catch {
+      return zz.notify("Couldn't load this session's commands. Your message wasn't sent.", 'error');
+    }
+    const matches = list.filter((c) => c.name === parts.name);
+    const chosen = chosenBot.current.get(parts.name);
+    const cmd = chosen ? matches.find((c) => c.bot.id === chosen) : matches.length === 1 ? matches[0] : undefined;
+    if (!cmd) {
+      if (chosen) return zz.notify(`The bot you picked no longer has /${parts.name}. Pick it again from the list.`, 'error');
+      if (matches.length > 1) return zz.notify(`Several bots have /${parts.name}: pick one from the list.`, 'error');
+      return zz.notify(`There's no /${parts.name} command here. To send it as text, start with //.`, 'error');
+    }
+    let options: Record<string, string>;
+    try {
+      // "@Name" picked from the mention list → the member's id for `user` options.
+      options = parseCommandArgs(toTokens(parts.rest), cmd.options);
+      for (const o of cmd.options) {
+        if (o.type === 'user' && Object.hasOwn(options, o.name)) options[o.name] = options[o.name].replace(/^<@([0-9a-f-]{36})>$/, '$1');
+      }
+    } catch (err) {
+      if (err instanceof CommandArgsError) return zz.notify(err.message, 'error');
+      throw err;
+    }
     setText('');
-    void zz.attempt(() => zz.api.runCommand(p.channelId, { botId: cmd.bot.id, name: cmd.name, options: parseCommandArgs(parts.rest, cmd.options) }));
-    return true;
+    try {
+      await zz.api.runCommand(p.channelId, { botId: cmd.bot.id, name: cmd.name, options: { ...options } });
+    } catch (err) {
+      setText(line); // keep what they typed
+      zz.notify(err instanceof Error ? err.message : String(err), 'error');
+    }
   };
   const onEmoji = useCallback((emoji: string) => insertAtCaret(emoji), [insertAtCaret]);
   const closePanel = useCallback(() => setPanel(null), []);
@@ -138,8 +182,9 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   };
 
   const send = async (extra: OutgoingFile[] = []) => {
-    if (!files.length && !extra.length && text.startsWith('/') && runCommandLine(text)) return;
-    const content = toTokens(text.trim());
+    if (!files.length && !extra.length && splitCommandLine(text)) return void runCommandLine(text.trim());
+    // "//text" escapes a command: sent as "/text".
+    const content = toTokens((text.trimStart().startsWith('//') ? text.trimStart().slice(1) : text).trim());
     const all = [...files, ...extra];
     if (!content && all.length === 0) return;
     setSending(true);
@@ -316,7 +361,7 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
               onPaste={onPaste}
               onChange={(e) => {
                 setText(e.target.value);
-                if (e.target.value.startsWith('/')) loadCommands();
+                if (e.target.value.startsWith('/')) loadCommands().catch(() => {});
                 setCmdIndex(0);
                 updateSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
                 zz.sendTyping(p.channelId);

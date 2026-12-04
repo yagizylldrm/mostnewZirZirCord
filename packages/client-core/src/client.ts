@@ -407,7 +407,7 @@ export class ZirZirClient {
     // A bot's answer only I see: shown in the channel like a message, never stored.
     socket.on('command:response', (r) =>
       this.upsertMessage({
-        id: `eph-${r.interactionId}-${Date.now()}`,
+        id: `eph-${randomId()}`,
         channelId: r.channelId,
         authorId: r.bot.id,
         content: r.content,
