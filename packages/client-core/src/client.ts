@@ -406,7 +406,7 @@ export class ZirZirClient {
     socket.on('message:updated', (m) => this.upsertMessage(m, true));
     // A bot's answer only I see: shown in the channel like a message, never stored.
     socket.on('command:response', (r) =>
-      this.upsertMessage({
+      this.addEphemeral({
         id: `eph-${randomId()}`,
         channelId: r.channelId,
         authorId: r.bot.id,
@@ -465,6 +465,17 @@ export class ZirZirClient {
 
   /** Hook for the call manager: a channel became inaccessible. */
   onChannelGone: (channelId: string) => void = () => {};
+
+  /**
+   * Bot answers only I see exist only here: kept per channel (last 20) so a history load or a
+   * reconnect refresh doesn't lose them, and shown once the channel is loaded.
+   */
+  private ephemeral = new Map<string, LocalMessage[]>();
+  private addEphemeral(m: LocalMessage) {
+    const list = [...(this.ephemeral.get(m.channelId) ?? []), m].slice(-20);
+    this.ephemeral.set(m.channelId, list);
+    this.upsertMessage(m);
+  }
 
   private upsertMessage(m: LocalMessage, updateOnly = false) {
     this.set((s) => {
@@ -688,7 +699,8 @@ export class ZirZirClient {
       this.set((s) => {
         // Keep our own unsent / failed messages across reloads (e.g. after a reconnect).
         const local = (s.messages[channelId]?.items ?? []).filter((x) => x.pending !== undefined);
-        return { messages: { ...s.messages, [channelId]: { items: [...r.messages, ...local], hasMore: r.hasMore, loaded: true, loading: false } } };
+        const eph = this.ephemeral.get(channelId) ?? [];
+        return { messages: { ...s.messages, [channelId]: { items: [...r.messages, ...eph, ...local], hasMore: r.hasMore, loaded: true, loading: false } } };
       });
     } catch (e) {
       this.set((s) => ({ messages: { ...s.messages, [channelId]: { items: [], hasMore: false, loaded: false, loading: false } } }));

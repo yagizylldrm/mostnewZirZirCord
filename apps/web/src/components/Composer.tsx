@@ -86,7 +86,10 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
     return out;
   };
   // Slash commands of the session's bots: loaded when a line starts with "/", refreshed after a minute.
-  const [commands, setCommands] = useState<{ list: SessionCommandDTO[]; at: number } | null>(null);
+  const [commands, setCommands] = useState<{ sessionId: string; list: SessionCommandDTO[]; at: number } | null>(null);
+  const currentSession = useRef(p.sessionId);
+  currentSession.current = p.sessionId;
+  const runningCommand = useRef(false);
   const [cmdIndex, setCmdIndex] = useState(0);
   const loadingCommands = useRef<Promise<SessionCommandDTO[]> | null>(null);
   /** Command name → the bot whose command was picked from the list (never switched silently). */
@@ -96,25 +99,26 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
     loadingCommands.current = null;
     chosenBot.current.clear();
   }, [p.sessionId]);
-  const loadCommands = (force = false): Promise<SessionCommandDTO[]> => {
-    if (!force && commands && Date.now() - commands.at < 60_000) return Promise.resolve(commands.list);
-    if (loadingCommands.current) return loadingCommands.current;
+  const loadCommands = (): Promise<SessionCommandDTO[]> => {
     const sessionId = p.sessionId;
-    const run = zz.api.sessionCommands(sessionId).then(
-      (list) => {
-        if (sessionId === p.sessionId) setCommands({ list, at: Date.now() });
-        return list;
-      },
-      (err) => {
-        throw err;
-      },
-    );
+    if (commands && commands.sessionId === sessionId && Date.now() - commands.at < 60_000) return Promise.resolve(commands.list);
+    if (loadingCommands.current) return loadingCommands.current;
+    const run = zz.api.sessionCommands(sessionId).then((list) => {
+      // A slow answer for a session I've left is ignored (it must not fill another session's list).
+      if (currentSession.current !== sessionId) throw new Error('The session changed; try again.');
+      setCommands({ sessionId, list, at: Date.now() });
+      return list;
+    });
     loadingCommands.current = run;
-    void run.finally(() => (loadingCommands.current = null)).catch(() => {});
+    void run
+      .finally(() => {
+        if (loadingCommands.current === run) loadingCommands.current = null;
+      })
+      .catch(() => {});
     return run;
   };
   const cmdQuery = /^\/([a-z0-9_-]*)$/.exec(text)?.[1];
-  const cmdSuggestions = cmdQuery !== undefined && commands ? commands.list.filter((c) => c.name.startsWith(cmdQuery)).slice(0, 8) : [];
+  const cmdSuggestions = cmdQuery !== undefined && commands && commands.sessionId === p.sessionId ? commands.list.filter((c) => c.name.startsWith(cmdQuery)).slice(0, 8) : [];
   const pickCommand = (i: number) => {
     const c = cmdSuggestions[i];
     if (!c) return;
@@ -129,6 +133,15 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
    * ("//text" sends "/text" as a normal message.)
    */
   const runCommandLine = async (line: string) => {
+    if (runningCommand.current) return; // one at a time: Enter twice doesn't run it twice
+    runningCommand.current = true;
+    try {
+      await runCommandLineNow(line);
+    } finally {
+      runningCommand.current = false;
+    }
+  };
+  const runCommandLineNow = async (line: string) => {
     const parts = splitCommandLine(line)!;
     let list: SessionCommandDTO[];
     try {
@@ -155,11 +168,12 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
       if (err instanceof CommandArgsError) return zz.notify(err.message, 'error');
       throw err;
     }
-    setText('');
+    // Only clear / restore the draft if it is still the line that was run (they may have typed on).
+    setText((t) => (t.trim() === line ? '' : t));
     try {
       await zz.api.runCommand(p.channelId, { botId: cmd.bot.id, name: cmd.name, options: { ...options } });
     } catch (err) {
-      setText(line); // keep what they typed
+      setText((t) => (t === '' ? line : t)); // keep what they typed
       zz.notify(err instanceof Error ? err.message : String(err), 'error');
     }
   };
@@ -182,7 +196,11 @@ export function Composer(p: { sessionId: string; channelId: string; channelName:
   };
 
   const send = async (extra: OutgoingFile[] = []) => {
-    if (!files.length && !extra.length && splitCommandLine(text)) return void runCommandLine(text.trim());
+    // Command lines are never sent as messages, with or without files ("//" sends text).
+    if (splitCommandLine(text)) {
+      if (files.length || extra.length) return zz.notify("Commands can't carry files. Remove them, or start with // to send text.", 'error');
+      return void runCommandLine(text.trim());
+    }
     // "//text" escapes a command: sent as "/text".
     const content = toTokens((text.trimStart().startsWith('//') ? text.trimStart().slice(1) : text).trim());
     const all = [...files, ...extra];
