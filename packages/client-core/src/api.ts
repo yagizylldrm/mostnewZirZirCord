@@ -94,6 +94,8 @@ export class ApiClient {
   private saved: SavedAccount[] = [];
   private activeId: string | null = null;
   private refreshing: Promise<boolean> | null = null;
+  /** The account the in-flight refresh belongs to. */
+  private refreshingFor: string | null = null;
   deviceId = '';
   onAuthLost: () => void = () => {};
 
@@ -235,14 +237,23 @@ export class ApiClient {
     return true;
   }
 
+  /**
+   * Refreshes the active account's tokens. The work is bound to the account it started for:
+   * if the user switches account at any await, it stops instead of touching the other account.
+   */
   private refresh(): Promise<boolean> {
-    if (!this.refreshing) {
-      this.refreshing = (async () => {
+    if (!this.refreshing || this.refreshingFor !== this.activeId) {
+      const sentFor = this.activeId;
+      this.refreshingFor = sentFor;
+      let run!: Promise<boolean>;
+      run = (async () => {
+        const switched = () => this.activeId !== sentFor;
         if (!this.tokens) return false;
-        const sentFor = this.activeId;
         try {
           // Another tab may already hold a fresh pair: use it instead of a spent refresh token.
-          if ((await this.adoptStoredTokens()) && !accessTokenExpiring(this.tokens.accessToken)) return true;
+          const adopted = await this.adoptStoredTokens();
+          if (switched() || !this.tokens) return false;
+          if (adopted && !accessTokenExpiring(this.tokens.accessToken)) return true;
           const sent = this.tokens.refreshToken;
           const res = await fetch(`${this.baseUrl}/auth/refresh`, {
             method: 'POST',
@@ -250,14 +261,16 @@ export class ApiClient {
             body: JSON.stringify({ refreshToken: sent, deviceId: this.deviceId }),
           });
           if (res.status === 401) {
+            if (switched()) return false;
             // Lost a race with another tab that refreshed at the same moment: use its tokens.
             // The winner may not have saved them yet, so look again after a moment before giving up.
             if (await this.adoptStoredTokens()) return true;
             await new Promise((r) => setTimeout(r, 1500));
+            if (switched()) return false;
             if (await this.adoptStoredTokens()) return true;
-            // This tab got a newer pair meanwhile (e.g. it changed the password), or switched account:
-            // the refused token is no longer the one in use, so keep what we have.
-            if (this.activeId !== sentFor || (this.tokens && this.tokens.refreshToken !== sent)) return true;
+            // This tab got a newer pair meanwhile (e.g. it changed the password): the refused
+            // token is no longer the one in use, so keep what we have.
+            if (switched() || (this.tokens && this.tokens.refreshToken !== sent)) return true;
             await this.setTokens(null);
             this.onAuthLost();
             return false;
@@ -276,14 +289,19 @@ export class ApiClient {
         } catch {
           return false;
         } finally {
-          this.refreshing = null;
+          if (this.refreshing === run) {
+            this.refreshing = null;
+            this.refreshingFor = null;
+          }
         }
       })();
+      this.refreshing = run;
     }
     return this.refreshing;
   }
 
   async request<T>(method: string, path: string, body?: unknown, retry = true): Promise<T> {
+    const accountId = this.activeId; // a retry after refreshing must be for this same account
     let res: Response;
     try {
       res = await fetch(this.baseUrl + path, {
@@ -300,8 +318,8 @@ export class ApiClient {
     }
     // Sign-in endpoints answer 401 for wrong credentials: no refresh for those. Authenticated
     // ones (like /auth/logout-others) do refresh an expired access token and retry.
-    if (res.status === 401 && retry && this.tokens && !PUBLIC_AUTH_PATHS.has(path)) {
-      if (await this.refresh()) return this.request<T>(method, path, body, false);
+    if (res.status === 401 && retry && this.tokens && !PUBLIC_AUTH_PATHS.has(path) && this.activeId === accountId) {
+      if ((await this.refresh()) && this.activeId === accountId) return this.request<T>(method, path, body, false);
     }
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new ApiError(res.status, data?.error ?? 'error', data?.message ?? `Request failed (${res.status})`);
