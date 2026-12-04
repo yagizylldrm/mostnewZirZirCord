@@ -17,6 +17,7 @@ export type SessionAction =
   | 'session.ban'
   | 'session.timeout'
   | 'session.gifRating'
+  | 'session.manageBots'
   | 'channel.createText'
   | 'channel.createVoice'
   | 'channel.kick'
@@ -39,6 +40,7 @@ const OWNER_ONLY: SessionAction[] = [
 /** Permissions the owner can put on a custom role (everything that isn't owner-only), with labels. */
 export const ROLE_PERMISSIONS: { action: SessionAction; label: string }[] = [
   { action: 'session.editSettings', label: 'Edit session settings and picture' },
+  { action: 'session.manageBots', label: 'Add, approve and remove bots' },
   { action: 'channel.createText', label: 'Create text channels' },
   { action: 'channel.createVoice', label: 'Create voice channels' },
   { action: 'channel.manage', label: 'Edit and delete any channel' },

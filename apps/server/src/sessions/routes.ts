@@ -28,6 +28,7 @@ import { consumeMediaUpload } from '../users/routes';
 import { kickFromSessionVoice, roomName, setMicAllowed } from '../voice/livekit';
 import type { FastifyInstance as App } from 'fastify';
 import { findMemberActor, isSessionBanned, requireMember } from './access';
+import { joinSessionAsBot, removeBotFromSession, removeOwnersBotsFromSession } from '../bots/routes';
 import { rooms } from './hub';
 
 const sid = z.object({ id: z.string().uuid() });
@@ -102,12 +103,16 @@ export async function sessionRoutes(app: FastifyInstance) {
     return { session: toSessionDTO(session) };
   });
 
-  app.post('/sessions/join', { ...auth, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+  app.post('/sessions/join', { ...auth, config: { bot: true, rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const { code: raw } = joinSessionSchema.parse(req.body);
     const code = normalizeSessionCode(raw);
     if (!code) throw badRequest('That is not a valid session code', 'invalid_code');
     const session = await prisma.session.findUnique({ where: { code } });
     if (!session) throw notFound('Session');
+    if (req.auth.kind === 'bot') {
+      const { status } = await joinSessionAsBot(app, session, req.auth.userId, req.auth.bot!);
+      return { session: toSessionDTO(session), status };
+    }
     const { userId, deviceHash } = req.auth;
     if (await isSessionBanned(session.id, userId, deviceHash)) throw forbidden('You are banned from this session', 'banned');
     if (session.accountsOnly) {
@@ -155,6 +160,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     if (m.role === 'OWNER') throw badRequest('Owners must transfer ownership or delete the session');
     await hub().leave(id, req.auth.userId).catch(() => {}); // a no-op unless they're present
     await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: id, userId: req.auth.userId } } });
+    await removeOwnersBotsFromSession(app, id, req.auth.userId); // their bots can't stay without them
     app.io.to(rooms.session(id)).emit('member:removed', { sessionId: id, userId: req.auth.userId });
     return { ok: true };
   });
@@ -165,6 +171,8 @@ export async function sessionRoutes(app: FastifyInstance) {
     const { id } = sid.parse(req.params);
     const body = updateSessionSchema.parse(req.body);
     const m = await requirePermission(id, req.auth.userId, 'session.editSettings');
+    const botSettings = (body.allowBots !== undefined && body.allowBots !== m.session.allowBots) || (body.requireBotApproval !== undefined && body.requireBotApproval !== m.session.requireBotApproval);
+    if (botSettings && !can(m.actor, 'session.manageBots')) throw forbidden('Managing bots needs the "Add, approve and remove bots" permission');
     if (body.gifRating !== undefined && body.gifRating !== m.session.gifRating && !can(m.actor, 'session.gifRating')) {
       throw forbidden('Only the owner can change the GIF rating');
     }
@@ -303,6 +311,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     await requirePermission(id, req.auth.userId, 'session.manageMods');
     const target = await memberByPublicId(id, publicId);
     if (target.role === 'OWNER') throw badRequest('The owner is already in charge');
+    if ((await prisma.user.findUnique({ where: { id: target.userId }, select: { isBot: true } }))?.isBot) throw badRequest('Bots cannot be moderators', 'bot_not_allowed');
     await prisma.sessionMember.update({
       where: { sessionId_userId: { sessionId: id, userId: target.userId } },
       data: { role: 'MOD' },
@@ -326,6 +335,7 @@ export async function sessionRoutes(app: FastifyInstance) {
     const target = await memberByPublicId(id, publicId);
     if (target.userId === req.auth.userId) throw badRequest('You already own this session');
     const targetUser = await prisma.user.findUniqueOrThrow({ where: { id: target.userId } });
+    if (targetUser.isBot) throw badRequest('Bots cannot own sessions', 'bot_not_allowed');
     const session = await prisma.session.findUniqueOrThrow({ where: { id } });
     if (session.isSet && targetUser.isGuest) throw badRequest('Set sessions can only be owned by registered accounts');
     const updated = await prisma.$transaction(async (tx) => {
@@ -350,6 +360,8 @@ export async function sessionRoutes(app: FastifyInstance) {
     app.io.to(rooms.user(userId)).emit('session:removed', { sessionId: id, reason: 'kicked' });
     await kickFromSessionVoice(id, userId);
     await hub().leave(id, userId);
+    // A kicked bot leaves the session for good (it has no presence to drop); it can ask to join again.
+    if ((await prisma.user.findUnique({ where: { id: userId }, select: { isBot: true } }))?.isBot) await removeBotFromSession(app, id, userId);
     return { ok: true };
   });
 
@@ -401,6 +413,9 @@ export async function sessionRoutes(app: FastifyInstance) {
       await prisma.sessionMember.delete({ where: { sessionId_userId: { sessionId: id, userId: user.id } } });
       app.io.to(rooms.session(id)).emit('member:removed', { sessionId: id, userId: user.id });
     }
+    // A banned bot loses its place; a banned person's bots leave with them.
+    if (user.isBot) await removeBotFromSession(app, id, user.id);
+    await removeOwnersBotsFromSession(app, id, user.id);
     return { ok: true };
   });
 

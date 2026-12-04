@@ -1,0 +1,251 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Session } from '@prisma/client';
+import {
+  type BotDTO,
+  type SessionBotDTO,
+  MAX_BOTS_PER_USER,
+  can,
+  createBotSchema,
+  generatePublicId,
+  grantBotSchema,
+  updateBotSchema,
+} from '@zirzircord/shared';
+import { withUserAuthLock } from '../auth/tokens';
+import { env } from '../env';
+import { audit } from '../lib/audit';
+import { prisma } from '../lib/db';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { memberInclude, toMemberDTO, toPublicUser } from '../lib/serializers';
+import { clearAccessCache, requireMember } from '../sessions/access';
+import { rooms } from '../sessions/hub';
+import { deleteUserAccount } from '../users/deletion';
+import { forgetBot, hashBotToken, newBotToken } from './auth';
+
+const botInclude = { user: true, token: { select: { last4: true } } } as const;
+type BotRow = Awaited<ReturnType<typeof loadOwnBot>>;
+
+function toBotDTO(b: NonNullable<BotRow>): BotDTO {
+  return {
+    user: toPublicUser(b.user),
+    ownerId: b.ownerId,
+    description: b.description,
+    scopes: b.scopes,
+    tokenLast4: b.token?.last4 ?? null,
+    createdAt: b.createdAt.toISOString(),
+  };
+}
+
+async function loadOwnBot(ownerId: string, botId: string) {
+  return prisma.bot.findFirst({ where: { userId: botId, ownerId, user: { deletedAt: null } }, include: botInclude });
+}
+
+const botParam = z.object({ id: z.string().uuid() });
+const sessionBotParam = z.object({ id: z.string().uuid(), botId: z.string().uuid() });
+
+/**
+ * A bot asking to join a session with its code. Allowed only when the session allows bots,
+ * the bot's owner is a member and not banned there, and the bot isn't banned. With approval
+ * required it waits as PENDING; otherwise it gets the scopes it requested right away.
+ */
+export async function joinSessionAsBot(app: FastifyInstance, session: Session, botId: string, owner: { ownerId: string; scopes: string[] }) {
+  if (!session.allowBots) throw forbidden('This session does not allow bots', 'bots_not_allowed');
+  const banned = await prisma.sessionBan.findFirst({ where: { sessionId: session.id, userId: { in: [owner.ownerId, botId] } }, select: { id: true } });
+  if (banned) throw forbidden('This bot or its owner is banned from this session', 'banned');
+  const ownerMember = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId: session.id, userId: owner.ownerId } } });
+  if (!ownerMember) throw forbidden("The bot's owner must be a member of this session", 'owner_not_member');
+
+  const existing = await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: session.id, botId } } });
+  if (existing) return { status: existing.status === 'APPROVED' ? ('joined' as const) : ('pending' as const) };
+
+  const approved = !session.requireBotApproval;
+  await prisma.$transaction(async (tx) => {
+    await tx.sessionBot.create({
+      data: { sessionId: session.id, botId, status: approved ? 'APPROVED' : 'PENDING', requestedScopes: owner.scopes, grantedScopes: approved ? owner.scopes : [] },
+    });
+    if (approved) await tx.sessionMember.create({ data: { sessionId: session.id, userId: botId } });
+  });
+  await audit({ sessionId: session.id, actorId: botId, action: approved ? 'bot.joined' : 'bot.requested', targetId: botId, meta: { scopes: owner.scopes } });
+  if (approved) await emitMember(app, session.id, botId);
+  return { status: approved ? ('joined' as const) : ('pending' as const) };
+}
+
+async function emitMember(app: FastifyInstance, sessionId: string, userId: string) {
+  const m = await prisma.sessionMember.findUnique({ where: { sessionId_userId: { sessionId, userId } }, include: memberInclude });
+  if (m) app.io.to(rooms.session(sessionId)).emit('member:upsert', { sessionId, member: toMemberDTO(m) });
+}
+
+/** Takes a bot out of a session (its membership and its approval). */
+export async function removeBotFromSession(app: FastifyInstance, sessionId: string, botId: string) {
+  const had = await prisma.$transaction(async (tx) => {
+    const sb = await tx.sessionBot.deleteMany({ where: { sessionId, botId } });
+    const m = await tx.sessionMember.deleteMany({ where: { sessionId, userId: botId } });
+    return sb.count + m.count > 0;
+  });
+  if (!had) return false;
+  clearAccessCache();
+  app.io.in(rooms.user(botId)).socketsLeave(rooms.session(sessionId));
+  app.io.to(rooms.session(sessionId)).emit('member:removed', { sessionId, userId: botId });
+  return true;
+}
+
+/** When a person is banned from, kicked from or leaves a session, their bots go too. */
+export async function removeOwnersBotsFromSession(app: FastifyInstance, sessionId: string, ownerId: string) {
+  const bots = await prisma.sessionBot.findMany({ where: { sessionId, bot: { ownerId } }, select: { botId: true } });
+  for (const b of bots) {
+    await removeBotFromSession(app, sessionId, b.botId);
+    await audit({ sessionId, action: 'bot.removed_with_owner', targetId: b.botId, meta: { ownerId } });
+  }
+}
+
+export async function botRoutes(app: FastifyInstance) {
+  const auth = { preHandler: app.authenticate };
+  const requireBotsEnabled = () => {
+    if (!env.BOTS_ENABLED) throw forbidden('Bots are not enabled on this server', 'bots_disabled');
+  };
+  const requirePerson = (req: { auth: { kind: string } }) => {
+    if (req.auth.kind !== 'user') throw forbidden('Only people can manage bots', 'bot_forbidden');
+  };
+
+  // ------------------------------------------------------------- owner
+
+  app.get('/me/bots', auth, async (req) => {
+    requirePerson(req);
+    const bots = await prisma.bot.findMany({ where: { ownerId: req.auth.userId, user: { deletedAt: null } }, include: botInclude, orderBy: { createdAt: 'asc' } });
+    return { bots: bots.map(toBotDTO) };
+  });
+
+  app.post('/me/bots', { ...auth, config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (req) => {
+    requirePerson(req);
+    requireBotsEnabled();
+    const body = createBotSchema.parse(req.body);
+    const ownerId = req.auth.userId;
+    const token = newBotToken();
+    // Under the owner's row lock: concurrent requests can't get past the limit.
+    const botId = await withUserAuthLock(ownerId, async (tx) => {
+      const owner = await tx.user.findUniqueOrThrow({ where: { id: ownerId }, select: { isGuest: true, isBot: true, deletedAt: true } });
+      if (owner.isGuest || owner.isBot || owner.deletedAt) throw forbidden('Create an account to make bots', 'account_required');
+      const count = await tx.bot.count({ where: { ownerId, user: { deletedAt: null } } });
+      if (count >= MAX_BOTS_PER_USER) throw conflict(`You can have at most ${MAX_BOTS_PER_USER} bots`, 'bot_limit');
+      const user = await tx.user.create({ data: { displayName: body.displayName, publicId: generatePublicId(), isGuest: false, isBot: true } });
+      await tx.bot.create({ data: { userId: user.id, ownerId, description: body.description, scopes: body.scopes } });
+      await tx.botToken.create({ data: { botId: user.id, tokenHash: hashBotToken(token), last4: token.slice(-4) } });
+      await audit({ actorId: ownerId, action: 'bot.created', targetId: user.id, meta: { scopes: body.scopes } }, tx);
+      return user.id;
+    });
+    const bot = await loadOwnBot(ownerId, botId);
+    return { bot: toBotDTO(bot!), token };
+  });
+
+  app.patch('/me/bots/:id', auth, async (req) => {
+    requirePerson(req);
+    const { id } = botParam.parse(req.params);
+    const body = updateBotSchema.parse(req.body);
+    const bot = await loadOwnBot(req.auth.userId, id);
+    if (!bot) throw notFound('Bot');
+    await prisma.$transaction(async (tx) => {
+      if (body.displayName !== undefined) await tx.user.update({ where: { id }, data: { displayName: body.displayName } });
+      // Scopes the owner adds never extend what sessions already granted (effective = requested ∩ granted).
+      await tx.bot.update({ where: { userId: id }, data: { description: body.description, scopes: body.scopes } });
+    });
+    forgetBot(id);
+    if (body.scopes) await audit({ actorId: req.auth.userId, action: 'bot.scopes_changed', targetId: id, meta: { scopes: body.scopes } });
+    return { bot: toBotDTO((await loadOwnBot(req.auth.userId, id))!) };
+  });
+
+  /** New token; the old one stops working at once. */
+  app.post('/me/bots/:id/token', { ...auth, config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (req) => {
+    requirePerson(req);
+    requireBotsEnabled();
+    const { id } = botParam.parse(req.params);
+    const bot = await loadOwnBot(req.auth.userId, id);
+    if (!bot) throw notFound('Bot');
+    const token = newBotToken();
+    await prisma.$transaction(async (tx) => {
+      await tx.botToken.deleteMany({ where: { botId: id } });
+      await tx.botToken.create({ data: { botId: id, tokenHash: hashBotToken(token), last4: token.slice(-4) } });
+    });
+    forgetBot(id);
+    app.io.in(rooms.user(id)).disconnectSockets(true);
+    await audit({ actorId: req.auth.userId, action: 'bot.token_rotated', targetId: id });
+    return { bot: toBotDTO((await loadOwnBot(req.auth.userId, id))!), token };
+  });
+
+  app.delete('/me/bots/:id', auth, async (req) => {
+    requirePerson(req);
+    const { id } = botParam.parse(req.params);
+    const bot = await loadOwnBot(req.auth.userId, id);
+    if (!bot) throw notFound('Bot');
+    await prisma.botToken.deleteMany({ where: { botId: id } }); // stop the token before the slower cleanup
+    forgetBot(id);
+    await deleteUserAccount(app, id);
+    await audit({ actorId: req.auth.userId, action: 'bot.deleted', targetId: id });
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------- the bot itself
+
+  app.get('/bots/@me', { ...auth, config: { bot: true } }, async (req) => {
+    if (req.auth.kind !== 'bot') throw forbidden('Bots only', 'bots_only');
+    const bot = await prisma.bot.findUniqueOrThrow({ where: { userId: req.auth.userId }, include: botInclude });
+    const sessions = await prisma.sessionBot.findMany({ where: { botId: req.auth.userId }, include: { session: { select: { id: true, name: true, allowBots: true } } } });
+    return {
+      bot: toBotDTO(bot),
+      sessions: sessions.map((s) => ({ id: s.session.id, name: s.session.name, status: s.status, grantedScopes: s.session.allowBots ? s.grantedScopes.filter((g) => bot.scopes.includes(g)) : [] })),
+    };
+  });
+
+  // ------------------------------------------------------------- session managers
+
+  async function requireBotManager(sessionId: string, userId: string) {
+    const m = await requireMember(sessionId, userId);
+    if (!can(m.actor, 'session.manageBots')) throw forbidden();
+    return m;
+  }
+
+  app.get('/sessions/:id/bots', auth, async (req) => {
+    requirePerson(req);
+    const { id } = botParam.parse(req.params);
+    await requireBotManager(id, req.auth.userId);
+    const rows = await prisma.sessionBot.findMany({ where: { sessionId: id }, include: { bot: { include: { user: true } } }, orderBy: { createdAt: 'asc' } });
+    const bots: SessionBotDTO[] = rows.map((r) => ({
+      bot: toPublicUser(r.bot.user),
+      ownerId: r.bot.ownerId,
+      status: r.status,
+      requestedScopes: r.requestedScopes,
+      grantedScopes: r.grantedScopes,
+      createdAt: r.createdAt.toISOString(),
+    }));
+    return { bots };
+  });
+
+  /** Approve a waiting bot (or change what an approved one may do): grant a subset of what it asked for. */
+  app.post('/sessions/:id/bots/:botId/grant', auth, async (req) => {
+    requirePerson(req);
+    const { id, botId } = sessionBotParam.parse(req.params);
+    const { scopes } = grantBotSchema.parse(req.body);
+    await requireBotManager(id, req.auth.userId);
+    const sb = await prisma.sessionBot.findUnique({ where: { sessionId_botId: { sessionId: id, botId } } });
+    if (!sb) throw notFound('Bot');
+    const outside = scopes.filter((s) => !sb.requestedScopes.includes(s));
+    if (outside.length) throw badRequest(`Only scopes the bot asked for can be granted (not ${outside.join(', ')})`, 'scope_not_requested');
+    const joinsNow = sb.status === 'PENDING';
+    await prisma.$transaction(async (tx) => {
+      await tx.sessionBot.update({ where: { sessionId_botId: { sessionId: id, botId } }, data: { status: 'APPROVED', grantedScopes: scopes, approvedById: req.auth.userId } });
+      if (joinsNow) await tx.sessionMember.upsert({ where: { sessionId_userId: { sessionId: id, userId: botId } }, create: { sessionId: id, userId: botId }, update: {} });
+    });
+    clearAccessCache();
+    await audit({ sessionId: id, actorId: req.auth.userId, action: joinsNow ? 'bot.approved' : 'bot.scopes_granted', targetId: botId, meta: { scopes } });
+    if (joinsNow) await emitMember(app, id, botId);
+    return { ok: true };
+  });
+
+  app.delete('/sessions/:id/bots/:botId', auth, async (req) => {
+    requirePerson(req);
+    const { id, botId } = sessionBotParam.parse(req.params);
+    await requireBotManager(id, req.auth.userId);
+    if (!(await removeBotFromSession(app, id, botId))) throw notFound('Bot');
+    await audit({ sessionId: id, actorId: req.auth.userId, action: 'bot.removed', targetId: botId });
+    return { ok: true };
+  });
+}

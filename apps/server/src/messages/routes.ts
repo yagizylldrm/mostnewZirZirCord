@@ -11,6 +11,7 @@ import { assertNotTimedOut, hitMessageLimit, hitReactionLimit } from '../lib/spa
 import { randomUUID } from 'node:crypto';
 import { copyObject, deleteKeys, getObjectBuffer, headObject, putObject } from '../lib/storage';
 import { findMemberActor, requireChannelAccess } from '../sessions/access';
+import { requireBotScope } from '../bots/access';
 import { rooms } from '../sessions/hub';
 
 const cid = z.object({ id: z.string().uuid() });
@@ -82,12 +83,13 @@ async function copyStickerIntoSession(stickerId: string, userId: string, session
 export async function messageRoutes(app: FastifyInstance) {
   const auth = { preHandler: app.authenticate };
 
-  app.get('/channels/:id/messages', auth, async (req) => {
+  app.get('/channels/:id/messages', { ...auth, config: { bot: true } }, async (req) => {
     const { id } = cid.parse(req.params);
     const q = z
       .object({ before: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(LIMITS.messagePageSize) })
       .parse(req.query);
     const { channel } = await requireChannelAccess(id, req.auth.userId);
+    await requireBotScope(req.auth, channel.sessionId, 'messages.read');
     if (channel.type !== 'TEXT') throw badRequest('Not a text channel');
     // One query: cursor lookup + messages + their attachments (relation join).
     const rows = await prisma.message.findMany({
@@ -101,10 +103,11 @@ export async function messageRoutes(app: FastifyInstance) {
     return { messages: await Promise.all(rows.reverse().map(toMessageDTO)), hasMore: rows.length === q.limit };
   });
 
-  app.post('/channels/:id/messages', { ...auth, config: { rateLimit: { max: 30, timeWindow: '10 seconds' } } }, async (req) => {
+  app.post('/channels/:id/messages', { ...auth, config: { bot: true, rateLimit: { max: 30, timeWindow: '10 seconds' } } }, async (req) => {
     const { id } = cid.parse(req.params);
     const body = sendMessageSchema.parse(req.body);
     const { channel, session, member, actor } = await requireChannelAccess(id, req.auth.userId);
+    await requireBotScope(req.auth, session.id, 'messages.write');
     if (channel.type !== 'TEXT') throw badRequest('Not a text channel');
     if (session.state !== 'ACTIVE') throw forbidden('Session is not active');
     assertNotTimedOut(member);

@@ -17,8 +17,8 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 | Test isolation (follow-up of 0A) | merged | `fix/test-isolation` / #23 | `e464b53` |
 | 0C CI, gitleaks, Actions pinning | merged | `ci/security-0c` / #24 | `11beee7` |
 | 0B Refresh token families, revocation, account security | merged | `fix/security-0b` / #25 | `edfa96e` |
-| 0D Deploy config safety, bot auth base | in progress | `fix/security-0d` | |
-| 1 Bot core | pending | | |
+| 0D Deploy config safety, bot auth base | merged | `fix/security-0d` / #26 | `b6a9c4b` |
+| 1 Bot core | in progress | `feat/bots-core` | |
 | 2 Gateway, REST, SDK | pending | | |
 | 3 Voice bots | pending | | |
 | 4 Slash commands | pending | | |
@@ -111,7 +111,7 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - **Follow-up (P2):** serialising the cross-tab storage read-merge-write needs a shared lock (Web Locks on the web; none on React Native). The newest-pair-wins merge narrows the window but doesn't close it. Effect: at worst one tab is signed out. Not a security issue.
 - **Follow-up (Faz 3):** a LiveKit token issued before a revocation is valid for up to 10 minutes. The `participant_joined` re-check is planned there.
 
-### 0D (in progress)
+### 0D (#26, merged `b6a9c4b`)
 **Deploy safety** (`scripts/deploy-api.mjs`, `scripts/lib/server-env.mjs`)
 - **Default behaviour:** the server's `.env` is kept as it is. Only settings it lacks are added, such as new variables like `BOTS_ENABLED=false`. Settings that differ from `infra/.env.cloud` are listed by name only.
 - **`--update-config`:** replaces the `.env`. It reports changed, added and removed key names.
@@ -130,6 +130,25 @@ Working log for the bot integration (Faz 0–6). Keep it current at the end of e
 - Bot sockets are refused (`bots_disabled` / `bot_auth_unavailable`).
 - `AuthContext.kind` (`'user'` for now).
 - **Environment:** new variable `BOTS_ENABLED` (default `false`). With the new deploy behaviour it is added to the server `.env` without touching other settings.
+
+### 1 Bot core (in progress)
+**Data** (migration `20261205120000_bots`, additive only)
+- `User.isBot`; `Session.allowBots` (default `false`), `Session.requireBotApproval` (default `true`).
+- `Bot` (owner, description, requested scopes), `BotToken` (sha256 hash only, `last4`, `lastUsedAt`), `SessionBot` (status `PENDING`/`APPROVED`, requested and granted scopes, approver), `AuditLog`.
+
+**Behaviour**
+- Only registered people create bots; at most 5 per owner, counted under the owner's row lock.
+- Tokens: `zzb_` + 32 random bytes; shown once; rotate disconnects the bot; delete removes the bot user.
+- `Authorization: Bot <token>`; 401 `bots_disabled` while `BOTS_ENABLED=false`; 403 `bot_forbidden` on any route without `config.bot`.
+- Bot routes so far: `GET /bots/@me`, `POST /sessions/join`, `GET`/`POST /channels/:id/messages`.
+- Effective scopes = owner-requested ∩ session-granted, only when the session allows bots and approved the bot; role permissions still apply on top.
+- A bot joins a session only if its owner is a member and the bot is not banned. It is `PENDING` until someone with `session.manageBots` approves it (or approved at once when approval is off).
+- Bots can't be moderators, owners or hosts. Kicking a bot removes it; banning an owner or the owner leaving removes their bots; deleting an owner deletes their bots; bots are never picked as the session heir.
+- Bot Socket.IO stays closed until the filtered gateway (Faz 2).
+- UI: BOT badge (web, mobile), Bots tab in user settings, Bots tab in session settings.
+- Audit log rows for create, rotate, delete, grant, remove.
+
+**Tests:** `apps/server/test/bots.test.ts`; server suite 128/128.
 
 ## Follow-ups (not blocking)
 - Required status checks on `main` (repository setting, the user's call).

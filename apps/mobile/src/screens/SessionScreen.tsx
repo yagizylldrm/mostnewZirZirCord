@@ -11,7 +11,7 @@ import { AttachmentView } from '../components/Attachments';
 import { Composer } from '../components/Composer';
 import { FormattedText } from '../components/FormattedText';
 import { VoiceStatusIcons } from '../components/VoiceStatus';
-import { Avatar, Banner, Btn, RoleBadge, RoundBtn, Sheet, showActions, type SheetAction } from '../components/ui';
+import { Avatar, Banner, BotBadge, Btn, RoleBadge, RoundBtn, Sheet, showActions, type SheetAction } from '../components/ui';
 import { C, s } from '../theme';
 import { call, useApp, useCall, zz } from '../zz';
 import { NotificationSheet } from './NotificationSheet';
@@ -255,6 +255,7 @@ function Messages({ sessionId, channelId, onReply }: { sessionId: string; channe
                 {!grouped && (
                   <View style={[s.row, { gap: 8 }]}>
                     <Text style={{ color, fontWeight: '700' }}>{memberName(view, m.authorId)}</Text>
+                    {member?.user.isBot && <BotBadge />}
                     <Text style={{ color: C.faint, fontSize: 11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
                   </View>
                 )}
@@ -730,6 +731,7 @@ function MembersTab({ sessionId }: { sessionId: string }) {
         {memberName(view, m.user.id)} {view.presence.hostId === m.user.id ? '👑' : ''}
         {isTimedOut(m.timeoutUntil) ? ' ⏱' : ''}
       </Text>
+      {m.user.isBot && <BotBadge />}
       <RoleBadge role={m.role} />
     </Pressable>
   );

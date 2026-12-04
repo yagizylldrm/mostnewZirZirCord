@@ -50,11 +50,13 @@ describe('bot authentication groundwork (Faz 0D)', () => {
     }
   });
 
-  it('a bot token is never accepted yet (REST)', async () => {
+  it('a bot token is refused while bots are off, and only reaches bot routes when on', async () => {
     const r = await call('GET', '/me', { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'a'.repeat(43) });
     expect(r.status).toBe(401);
+    expect(r.body.error).toBe('bots_disabled');
     env.BOTS_ENABLED = true;
-    expect((await call('GET', '/me', { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'a'.repeat(43) })).status).toBe(401);
+    expect((await call('GET', '/me', { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'a'.repeat(43) })).body.error).toBe('bot_forbidden');
+    expect((await call('GET', '/bots/@me', { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'a'.repeat(43) })).status).toBe(401); // unknown token
   });
 
   it('with bots enabled, the bot client id alone opens nothing: no route allows bots yet, and a user token is refused', async () => {
@@ -91,7 +93,10 @@ describe('bot authentication groundwork (Faz 0D)', () => {
   it('the Bot authorization scheme is refused on routes that do not authenticate too', async () => {
     for (const path of ['/auth/guest', '/auth/login', '/auth/refresh']) {
       const r = await call('POST', path, { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'b'.repeat(43) }, { displayName: 'BotGuest', deviceId: 'dev-12345678' });
-      expect(r.status, path).toBe(401);
+      expect(r.status, path).toBe(401); // bots off
+      env.BOTS_ENABLED = true;
+      expect((await call('POST', path, { 'x-zz-client': 'web/test', authorization: 'Bot zzb_' + 'b'.repeat(43) }, { displayName: 'BotGuest', deviceId: 'dev-12345678' })).status, path).toBe(403);
+      env.BOTS_ENABLED = false;
     }
   });
 

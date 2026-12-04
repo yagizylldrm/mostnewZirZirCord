@@ -1,0 +1,66 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { env } from '../env';
+import { prisma } from '../lib/db';
+import { hashDevice, type AuthContext } from '../auth/tokens';
+
+/**
+ * Bot tokens: "zzb_" + 32 random bytes (base64url). Stored as SHA-256 only (high-entropy random
+ * secrets don't need a slow hash), shown once when made or rotated, never logged.
+ */
+export const BOT_TOKEN_RE = /^zzb_[A-Za-z0-9_-]{43}$/;
+export const newBotToken = () => `zzb_${randomBytes(32).toString('base64url')}`;
+export const hashBotToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+interface CachedBot {
+  botId: string;
+  ownerId: string;
+  scopes: string[];
+  until: number;
+}
+
+/**
+ * Short in-process cache so each bot request doesn't read the database. Rotation and deletion
+ * call forgetBot(), which drops the entry at once (single API instance).
+ */
+const cache = new Map<string, CachedBot>();
+const lastUsedWritten = new Map<string, number>();
+const CACHE_MS = 30_000;
+const LAST_USED_EVERY_MS = 10 * 60_000;
+
+export function forgetBot(botId: string) {
+  for (const [hash, c] of cache) if (c.botId === botId) cache.delete(hash);
+}
+
+/** The bot a token belongs to, as an auth context; null for anything not valid right now. */
+export async function verifyBotToken(token: string): Promise<AuthContext | null> {
+  if (!env.BOTS_ENABLED || !BOT_TOKEN_RE.test(token)) return null;
+  const tokenHash = hashBotToken(token);
+  let hit = cache.get(tokenHash);
+  if (!hit || hit.until <= Date.now()) {
+    const row = await prisma.botToken.findUnique({
+      where: { tokenHash },
+      select: { botId: true, bot: { select: { ownerId: true, scopes: true, user: { select: { deletedAt: true } }, owner: { select: { deletedAt: true } } } } },
+    });
+    if (!row || row.bot.user.deletedAt || row.bot.owner.deletedAt) {
+      cache.delete(tokenHash);
+      return null;
+    }
+    if (cache.size > 5000) cache.clear();
+    hit = { botId: row.botId, ownerId: row.bot.ownerId, scopes: row.bot.scopes, until: Date.now() + CACHE_MS };
+    cache.set(tokenHash, hit);
+  }
+  // lastUsedAt at most every 10 minutes per token (no database write per request).
+  const last = lastUsedWritten.get(tokenHash) ?? 0;
+  if (Date.now() - last > LAST_USED_EVERY_MS) {
+    lastUsedWritten.set(tokenHash, Date.now());
+    if (lastUsedWritten.size > 5000) lastUsedWritten.clear();
+    prisma.botToken.updateMany({ where: { tokenHash }, data: { lastUsedAt: new Date() } }).catch(() => {});
+  }
+  return {
+    kind: 'bot',
+    userId: hit.botId,
+    deviceHash: hashDevice(`bot:${hit.botId}`),
+    issuedAt: Date.now(),
+    bot: { ownerId: hit.ownerId, scopes: hit.scopes },
+  };
+}
