@@ -1,0 +1,18 @@
+# Secret scanning (gitleaks). Runs in CI on every push and pull request.
+# GitHub's own secret scanning doesn't know our prefixes, so they are listed here.
+title = "ZirZirCord"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "zirzircord-bot-token"
+description = "ZirZirCord bot token (zzb_ + 32 random bytes, base64url)"
+regex = '''\bzzb_[A-Za-z0-9_-]{40,}'''
+keywords = ["zzb_"]
+
+[[rules]]
+id = "zirzircord-webhook-secret"
+description = "ZirZirCord webhook secret (zzw_ + 32 random bytes, base64url)"
+regex = '''\bzzw_[A-Za-z0-9_-]{40,}'''
+keywords = ["zzw_"]

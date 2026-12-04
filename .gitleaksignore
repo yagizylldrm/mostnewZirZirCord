@@ -1,0 +1,2 @@
+# False positive: the AWS SDK option value 'WHEN_REQUIRED' on the same line as secretAccessKey (no secret).
+8786dfb3ddc8e8c0cb59fbe860204023e91e28a0:apps/server/src/lib/storage.ts:generic-api-key:18

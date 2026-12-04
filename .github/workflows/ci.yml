@@ -1,0 +1,88 @@
+name: CI
+
+# Runs on every pull request and on main: typecheck, tests (against throwaway local
+# Postgres / Redis / storage / LiveKit containers), build, mobile typecheck, and secret
+# scanning. It never touches production services and has no secrets.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # The development settings (no real secrets) and the development containers.
+      - name: Start local services
+        run: |
+          cp .env.example .env
+          docker compose up -d --wait postgres redis storage livekit
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      # Shared and server tests; the server suite uses its own *_test database and Redis index.
+      - run: npm test
+
+      - run: npm run build
+
+      - name: npm audit (report only)
+        run: npm audit --audit-level=high || echo "::warning::npm audit reports high or critical advisories"
+
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
+
+      - run: npm ci
+      - run: npm ci
+        working-directory: apps/mobile
+      - run: npx tsc --noEmit
+        working-directory: apps/mobile
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the whole history
+          persist-credentials: false
+
+      # gitleaks with our rules (.gitleaks.toml: defaults + zzb_ bot tokens + zzw_ webhook secrets).
+      # --diff-merges=separate: also scan what merge commits change (e.g. a conflict resolution).
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD":/repo -w /repo \
+            ghcr.io/gitleaks/gitleaks@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854 \
+            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
+            --log-opts="--all --full-history --diff-merges=separate" .
