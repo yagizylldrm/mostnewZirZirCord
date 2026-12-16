@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { AudioSession, VideoView } from '@livekit/react-native';
-import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, listedMembers, memberName, mentionsToText, sessionUnread, mediaLabel, myActor, actorOf, memberColor } from '@zirzircord/client-core';
-import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, canDeleteMessage, type MessageDTO } from '@zirzircord/shared';
+import { type CallParticipant, type LocalMessage, isChannelMuted, isSessionMuted, memberGroups, memberName, mentionsToText, sessionUnread, mediaLabel, myActor, actorOf, memberColor } from '@zirzircord/client-core';
+import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, QUICK_REACTIONS, can, canCreateChannel, canModerate, formatPlainText, formatSessionCode, isJumboEmoji, nameProblem, splitMentions, canDeleteMessage, type MessageDTO, type MemberDTO } from '@zirzircord/shared';
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentRef, useEffect, useMemo, useState, useRef } from 'react';
 import { AppState as RNAppState } from 'react-native';
@@ -721,10 +721,8 @@ function MembersTab({ sessionId }: { sessionId: string }) {
   const { view, meId } = useApp((st) => ({ view: st.sessions[sessionId], meId: st.me!.id }));
   const [selected, setSelected] = useState<string | null>(null);
   if (!view) return null;
-  const order = new Map(view.presence.present.map((p, i) => [p.userId, i]));
-  const online = listedMembers(view).filter((m) => order.has(m.user.id)).sort((a, b) => order.get(a.user.id)! - order.get(b.user.id)!);
-  const away = listedMembers(view).filter((m) => !order.has(m.user.id));
-  const row = (m: (typeof online)[number], present: boolean) => (
+  const groups = memberGroups(view);
+  const row = (m: MemberDTO, present: boolean) => (
     <Pressable key={m.user.id} onPress={() => setSelected(m.user.id)} style={[s.row, { gap: 10, paddingVertical: 8, opacity: present ? 1 : 0.45 }]}>
       <Avatar name={memberName(view, m.user.id)} url={m.user.avatarUrl} staticUrl={m.user.avatarStaticUrl} size={36} status={present ? m.user.status : null} />
       <Text style={[s.text, s.flex, { color: memberColor(view, m.user.id) ?? (m.role === 'OWNER' ? C.owner : m.role === 'MOD' ? C.mod : C.fg) }]} numberOfLines={1}>
@@ -744,10 +742,17 @@ function MembersTab({ sessionId }: { sessionId: string }) {
 
   return (
     <ScrollView contentContainerStyle={{ padding: 14 }}>
-      <Text style={s.label}>Here now — {online.length}</Text>
-      {online.map((m) => row(m, true))}
-      {away.length > 0 && <Text style={[s.label, { marginTop: 14 }]}>Away — {away.length}</Text>}
-      {away.map((m) => row(m, false))}
+      {groups.map((g, i) => (
+        <View key={g.key}>
+          <View style={[s.row, { gap: 6, marginTop: i > 0 ? 14 : 0 }]}>
+            {g.color && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: g.color }} />}
+            <Text style={s.label} numberOfLines={1}>
+              {g.title} — {g.members.length}
+            </Text>
+          </View>
+          {g.members.map((m) => row(m, g.present))}
+        </View>
+      ))}
       <Sheet visible={!!sel} title={sel ? memberName(view, sel.user.id) : ''} onClose={() => setSelected(null)}>
         {sel && (
           <>
