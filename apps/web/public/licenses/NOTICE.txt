@@ -1,0 +1,18 @@
+Third-party notices: fonts bundled with the ZirZirCord web app
+==========================================================
+
+The sign-in screen uses the two typefaces below. They are distributed unmodified
+(as WOFF / WOFF2 web fonts, through the @fontsource packages) under the
+SIL Open Font License, Version 1.1. The full licence text, with the copyright
+notice of each font's authors, is in the file named next to it.
+
+  Courier Prime   Copyright 2015 The Courier Prime Project Authors
+                  (https://github.com/quoteunquoteapps/CourierPrime)
+                  OFL-courier-prime.txt
+
+  VT323           Copyright 2011 The VT323 Project Authors (peter.hull@oikoi.com)
+                  OFL-vt323.txt
+
+These files are served from /licenses/ next to the app (and sit in the licenses
+folder of the desktop packages). Adding another @fontsource font requires adding
+its licence here; the test in apps/web/test/licenses.test.ts checks that.
