@@ -22,7 +22,7 @@ function signedInClient() {
   const accounts: string[] = [];
   let active = 'alice';
   const api = c.api as unknown as Record<string, unknown>;
-  Object.defineProperty(api, 'activeAccountId', { get: () => active });
+  Object.defineProperty(api, 'activeAccountId', { get: () => active, configurable: true });
   const stubs = {
     activate: vi.fn(async (u: { id: string }) => {
       active = u.id;
@@ -182,6 +182,21 @@ describe('when activating the new account fails', () => {
     expect(c.cancelAddAccount()).toBe(true); // the commit guard was released
   });
 
+  it('the screen is reset before the slow clean-up of the stored account finishes', async () => {
+    const { c, stubs } = signedInClient();
+    const cleanup = deferred<undefined>();
+    stubs.removeAccount.mockReturnValue(cleanup.promise);
+    stubs.activate.mockRejectedValue(new Error('secure storage refused the write'));
+    stubs.login.mockResolvedValue(tokens('bob'));
+    c.beginAddAccount();
+    const attempt = c.login('b@example.com', 'secret-password');
+    const failed = expect(attempt).rejects.toThrow();
+    await vi.waitFor(() => expect(stubs.removeAccount).toHaveBeenCalled());
+    expect(c.state.me).toBeNull(); // already signed out on screen while the write is still pending
+    cleanup.resolve(undefined);
+    await failed;
+  });
+
   it('a sign-in still in flight when activation failed is discarded too', async () => {
     const { c, stubs, me } = signedInClient();
     const r1 = deferred<AuthResponse>();
@@ -240,6 +255,19 @@ describe('switching account: the profile is saved slowly while a sign-in activat
     saving.resolve(undefined);
     await switching;
     expect(me()).toBe('bob');
+  });
+});
+
+describe('startup of a device that still has the single-account storage', () => {
+  it('shows the account once saving the profile has assigned its id', async () => {
+    const { c, stubs, me } = signedInClient();
+    c.store.setState({ me: null } as never);
+    let active: string | null = null;
+    Object.defineProperty(c.api, 'activeAccountId', { get: () => active, configurable: true });
+    stubs.me.mockResolvedValue(user('legacy'));
+    stubs.rememberUser.mockImplementation(async () => void (active = 'legacy'));
+    await (c as unknown as { loadCurrentAccount(): Promise<void> }).loadCurrentAccount();
+    expect(me()).toBe('legacy');
   });
 });
 

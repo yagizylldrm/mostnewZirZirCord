@@ -119,7 +119,8 @@ export class ZirZirClient {
     // The user switched or signed in to another account while this was loading: its answer is not for the active one.
     if (this.api.activeAccountId !== accountId) return;
     await this.api.rememberUser(me);
-    if (this.api.activeAccountId !== accountId) return;
+    // (A device upgraded from the single-account storage has no active id until the profile is saved: it becomes me.id.)
+    if (this.api.activeAccountId !== (accountId ?? me.id)) return;
     this.set({ me, accounts: this.api.accounts() });
     await this.afterSignIn();
   }
@@ -185,9 +186,12 @@ export class ZirZirClient {
         // secure storage refused the write): forget the new account (best effort), end its session, and show the
         // sign-in screen instead of an account that no longer matches the credentials.
         this.authEpoch++; // sign-ins still in flight are discarded too
-        await this.api.removeAccount(r.user.id).catch(() => {});
-        void this.api.revoke(r.refreshToken);
+        // removeAccount drops the credentials from memory synchronously; the UI follows at once, before any
+        // await, so a late storage write cannot reset an account switch that finished in the meantime.
+        const forgotten = this.api.removeAccount(r.user.id).catch(() => {});
         this.resetToSignedOut();
+        void this.api.revoke(r.refreshToken);
+        await forgotten;
         throw e;
       }
       this.set({ me: r.user, addingAccount: false, accounts: this.api.accounts() });
