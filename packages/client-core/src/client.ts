@@ -139,22 +139,45 @@ export class ZirZirClient {
 
   // --------------------------------------------------------------- accounts
 
+  /**
+   * Guest, register and login resolve true once the new account is active, or false when the user
+   * pressed Back (cancelAddAccount) while the request was in flight: the answer is then thrown away.
+   */
   async guest(displayName: string) {
-    await this.signIn(await this.api.guest(displayName));
+    const epoch = this.authEpoch;
+    return this.signIn(await this.api.guest(displayName), epoch);
   }
   async register(displayName: string, email: string, password: string) {
-    await this.signIn(await this.api.register(displayName, email, password));
+    const epoch = this.authEpoch;
+    return this.signIn(await this.api.register(displayName, email, password), epoch);
   }
   async login(email: string, password: string) {
-    await this.signIn(await this.api.login(email, password));
+    const epoch = this.authEpoch;
+    return this.signIn(await this.api.login(email, password), epoch);
   }
 
+  /** Changes whenever the add-account screen opens or closes; a sign-in started under an older value was cancelled. */
+  private authEpoch = 0;
+  /** Past the point of no return: the previous account is being torn down for the new one. */
+  private committingSignIn = false;
+
   /** Activates a freshly authenticated account (leaving the previous one's sessions first). */
-  private async signIn(r: AuthResponse) {
-    if (this.state.me) await this.teardown();
-    await this.api.activate(r.user, { accessToken: r.accessToken, refreshToken: r.refreshToken });
-    this.set({ me: r.user, addingAccount: false, accounts: this.api.accounts() });
-    await this.afterSignIn();
+  private async signIn(r: AuthResponse, epoch: number) {
+    if (epoch !== this.authEpoch) {
+      void this.api.revoke(r.refreshToken); // nobody will use this session
+      return false;
+    }
+    this.committingSignIn = true;
+    try {
+      if (this.state.me) await this.teardown();
+      await this.api.activate(r.user, { accessToken: r.accessToken, refreshToken: r.refreshToken });
+      this.set({ me: r.user, addingAccount: false, accounts: this.api.accounts() });
+      this.authEpoch++;
+      await this.afterSignIn();
+    } finally {
+      this.committingSignIn = false;
+    }
+    return true;
   }
 
   async upgrade(email: string, password: string) {
@@ -176,10 +199,18 @@ export class ZirZirClient {
 
   /** Shows the sign-in screen to add another account (current one stays saved). */
   beginAddAccount() {
+    this.authEpoch++;
     this.set({ addingAccount: true });
   }
+  /**
+   * Back from the add-account screen. A sign-in still in flight is discarded (its session is revoked).
+   * Returns false when it is too late: the new account is already being activated.
+   */
   cancelAddAccount() {
+    if (this.committingSignIn) return false;
+    this.authEpoch++;
     this.set({ addingAccount: false });
+    return true;
   }
 
   async switchAccount(userId: string) {
