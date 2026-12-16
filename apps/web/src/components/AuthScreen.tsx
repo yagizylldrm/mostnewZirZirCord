@@ -26,7 +26,7 @@ export function AuthScreen() {
   const narrow = useNarrow();
   const form = useAuthForm(narrow ? 'ring-cell' : 'ring-bell');
   useEffect(() => {
-    preloadPhoneSounds(narrow ? ['flip-open', 'flip-close', 'ring-cell'] : ['tick', 'dial', 'pickup', 'hangup', 'ring-bell']);
+    preloadPhoneSounds(narrow ? ['flip-open', 'flip-close', 'ring-cell'] : ['tick', 'pickup', 'hangup', 'ring-bell']);
   }, [narrow]);
   const { adding, current } = useApp((s) => ({ adding: s.addingAccount && !!s.me, current: s.me?.displayName }));
 

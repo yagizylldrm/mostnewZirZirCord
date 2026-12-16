@@ -52,13 +52,20 @@ const HANDSET =
   'M48 104C44 84 60 72 96 72L140 72C160 72 170 64 210 62C250 64 260 72 280 72L324 72C360 72 376 84 372 104C370 116 350 120 330 120L290 120C276 120 268 100 250 98L170 98C152 100 144 120 130 120L90 120C70 120 50 116 48 104Z';
 const BODY = 'M40 358Q40 382 64 382L356 382Q380 382 380 358L342 142Q336 112 306 112L114 112Q84 112 78 142Z';
 
+const ring = (x: number, y: number, r: number) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+/** Finger wheel: a disc with ten finger holes and the centre cut out. */
+const PLATE = [
+  ring(CX, CY, 98),
+  ...Array.from({ length: 10 }, (_, i) => ring(...pt(holeAngle(i + 1), HOLE_RING), HOLE_R)),
+  ring(CX, CY, 36),
+].join('');
+
 type Drag = { m: Method; last: number; turn: number; moved: number; reached: boolean; ticked: number };
 
 /** Desktop sign-in: dial a method on the rotary phone, lift the handset, fill in the card. */
 export function RotaryDesk({ form }: { form: AuthForm }) {
   const [open, setOpen] = useState(false);
-  const [turn, setTurn] = useState(0);
-  const [transition, setTransition] = useState('none');
+  const wheelRef = useRef<SVGGElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
   const spinning = useRef(false);
@@ -73,11 +80,20 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
 
   const later = (fn: () => void, ms: number) => timers.current.push(window.setTimeout(fn, ms));
 
+  /** Turns the finger wheel. Written straight to the DOM: no React render per pointer move. */
+  function setWheel(turn: number, transition = 'none') {
+    const el = wheelRef.current;
+    if (!el) return;
+    el.style.transition = transition;
+    el.style.transform = `rotate(${turn}deg)`;
+  }
+
   function springBack(from: number) {
-    if (from > 8) playPhone('dial', 0.55);
     const secs = 0.3 + (from / 360) * 1.3;
-    setTransition(`transform ${secs}s cubic-bezier(.25,.7,.3,1)`);
-    setTurn(0);
+    // the ratchet ticks once per notch as the wheel runs home, in time with it
+    const notches = Math.round(from / 30);
+    for (let i = 0; i < notches; i++) later(() => playPhone('tick', 0.45), ((i + 0.5) / notches) * secs * 900);
+    setWheel(0, `transform ${secs}s cubic-bezier(.25,.7,.3,1)`);
     return secs * 1000;
   }
 
@@ -87,14 +103,13 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     if (reducedMotion()) return form.setMethod(next);
     spinning.current = true;
     const to = maxTurn(HOLE[next]);
-    setTransition(`transform ${0.25 + to / 500}s cubic-bezier(.5,0,.75,0)`);
-    setTurn(to);
+    setWheel(to, `transform ${0.18 + to / 700}s cubic-bezier(.4,0,.7,.2)`);
     later(
       () => {
         form.setMethod(next);
         later(() => (spinning.current = false), springBack(to));
       },
-      (0.25 + to / 500) * 1000 + 40,
+      (0.18 + to / 700) * 1000 + 20,
     );
   }
 
@@ -111,7 +126,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     holeRefs.current[hole]?.focus({ preventScroll: true });
     svgRef.current?.setPointerCapture(e.pointerId);
     drag.current = { m: hole, last: angleOf(e), turn: 0, moved: 0, reached: false, ticked: 0 };
-    setTransition('none');
+    setWheel(0);
   }
 
   function onMove(e: PointerEvent<SVGSVGElement>) {
@@ -129,7 +144,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     const notch = Math.floor(d.turn / 30);
     if (notch > d.ticked) playPhone('tick', 0.5);
     d.ticked = notch;
-    setTurn(d.turn);
+    setWheel(d.turn);
     if (!d.reached && d.turn >= max - 2) {
       d.reached = true;
       form.setMethod(d.m);
@@ -141,8 +156,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     if (!d) return;
     drag.current = null;
     if (d.moved < 4) {
-      setTransition('none');
-      setTurn(0);
+      setWheel(0);
       dial(d.m);
     } else {
       spinning.current = true;
@@ -218,14 +232,6 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
                 <stop offset=".6" stopColor="#ff7a2f" />
                 <stop offset="1" stopColor="#c9500f" />
               </linearGradient>
-              <mask id="rp-holes">
-                <circle cx={CX} cy={CY} r={98} fill="#fff" />
-                {Array.from({ length: 10 }, (_, i) => {
-                  const [x, y] = pt(holeAngle(i + 1), HOLE_RING);
-                  return <circle key={i} cx={x} cy={y} r={HOLE_R} fill="#000" />;
-                })}
-                <circle cx={CX} cy={CY} r={36} fill="#000" />
-              </mask>
               <filter id="rp-soft" x="-20%" y="-50%" width="140%" height="200%">
                 <feGaussianBlur stdDeviation="9" />
               </filter>
@@ -278,8 +284,8 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
             </g>
 
             {/* the finger wheel: the part that turns */}
-            <g className="rp-wheel" style={{ transform: `rotate(${turn}deg)`, transition }}>
-              <circle cx={CX} cy={CY} r={98} fill="url(#rp-plate)" mask="url(#rp-holes)" aria-hidden />
+            <g ref={wheelRef} className="rp-wheel">
+              <path d={PLATE} fill="url(#rp-plate)" fillRule="evenodd" aria-hidden />
               <circle cx={CX} cy={CY} r={97} fill="none" stroke="#ffc093" strokeWidth={1.5} opacity=".6" aria-hidden />
               {Array.from({ length: 10 }, (_, i) => {
                 const [x, y] = pt(holeAngle(i + 1), HOLE_RING);
