@@ -346,12 +346,17 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
             onClick={() => (open ? hangUp() : pickUp())}
           />
         </div>
-        <div className="label-tape" aria-live="polite">
-          <span key={m}>{methodName[m]}</span>
-        </div>
-        <button type="button" className={open ? 'rotary-hint is-hidden' : 'rotary-hint'} onClick={pickUp} tabIndex={open ? -1 : 0} aria-hidden={open}>
-          Dial a method, then pick up the handset.
+        <button
+          type="button"
+          className="label-tape"
+          onClick={() => (open ? hangUp() : pickUp())}
+          aria-label={open ? `Hang up (${methodName[m]})` : `Pick up to continue: ${methodName[m]}`}
+        >
+          <span key={m} aria-live="polite">
+            {methodName[m]}
+          </span>
         </button>
+        <p className={open ? 'rotary-hint is-hidden' : 'rotary-hint'}>Dial a method, then pick up the handset.</p>
       </div>
       <div id="index-card-slot" className="card-slot" inert={!open}>
         <div className="card-slot__inner">
