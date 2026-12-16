@@ -19,6 +19,22 @@ export const C = {
   mod: '#43c37a',
 };
 
+/** Sign-in screen: an orange flip phone on a green desk. */
+export const P = {
+  felt: '#12302a',
+  bakelite: '#ff7a2f',
+  bakeliteLight: '#ffa463',
+  bakeliteDark: '#d9581a',
+  cream: '#f3e6c8',
+  chrome: '#c9ccd1',
+  ink: '#2a1d14',
+  lcd: '#a8c79a',
+  lcdDim: '#7f9c74',
+  lcdInk: '#1f2b1a',
+  ok: '#23934f',
+  end: '#d0352b',
+};
+
 export const s = StyleSheet.create({
   flex: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center' },

@@ -1,17 +1,17 @@
 import { nameProblem } from '@zirzircord/shared';
-import { Image } from 'expo-image';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Btn } from '../components/ui';
-import { C, s } from '../theme';
+import { FlipPhone, type Method } from '../components/FlipPhone';
+import { C, P } from '../theme';
 import { initClient, useApp, zz } from '../zz';
 
-type Tab = 'guest' | 'login' | 'register';
+const TYPED = Platform.select({ ios: 'Courier', default: 'monospace' });
 
 export function AuthScreen() {
   const insets = useSafeAreaInsets();
-  const [tab, setTab] = useState<Tab>('guest');
+  const [method, setMethod] = useState<Method>('guest');
+  const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,15 +21,29 @@ export function AuthScreen() {
   const [error, setError] = useState('');
   const { adding, current } = useApp((st) => ({ adding: st.addingAccount && !!st.me, current: st.me?.displayName }));
 
+  function check(): string | null {
+    if (method !== 'login') {
+      const p = nameProblem(name);
+      if (p) return p;
+    }
+    if (method === 'guest') return null;
+    if (!email.trim()) return 'Enter your email.';
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return 'That email address looks incomplete.';
+    if (!password) return 'Enter your password.';
+    if (method === 'register' && password.length < 8) return 'Use at least 8 characters for the password.';
+    return null;
+  }
+
   const submit = async () => {
-    const problem = tab === 'login' ? null : nameProblem(name);
+    if (busy) return;
+    const problem = check();
     if (problem) return setError(problem);
     setBusy(true);
     setError('');
     try {
       if (server.replace(/\/$/, '') !== zz.api.baseUrl) await initClient(server.trim());
-      if (tab === 'guest') await zz.guest(name.trim());
-      else if (tab === 'login') await zz.login(email.trim(), password);
+      if (method === 'guest') await zz.guest(name.trim());
+      else if (method === 'login') await zz.login(email.trim(), password);
       else await zz.register(name.trim(), email.trim(), password);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -38,41 +52,106 @@ export function AuthScreen() {
     }
   };
 
+  const nameField = {
+    key: 'name',
+    label: 'Name',
+    props: { value: name, onChangeText: setName, maxLength: 32, autoCapitalize: 'none' as const, autoCorrect: false, textContentType: 'nickname' as const },
+  };
+  const emailField = {
+    key: 'email',
+    label: 'Email',
+    props: {
+      value: email,
+      onChangeText: setEmail,
+      autoCapitalize: 'none' as const,
+      autoCorrect: false,
+      keyboardType: 'email-address' as const,
+      textContentType: 'emailAddress' as const,
+      autoComplete: 'email' as const,
+    },
+  };
+  const passField = {
+    key: 'pass',
+    label: 'Pass',
+    props: {
+      value: password,
+      onChangeText: setPassword,
+      secureTextEntry: true,
+      accessibilityLabel: 'Password',
+      textContentType: method === 'register' ? ('newPassword' as const) : ('password' as const),
+      returnKeyType: 'go' as const,
+      onSubmitEditing: submit,
+    },
+  };
+  const fields = method === 'guest' ? [nameField] : method === 'login' ? [emailField, passField] : [nameField, emailField, passField];
+  const message =
+    method === 'guest'
+      ? 'Temporary ID on this device. Name: 6+ characters, no spaces.'
+      : method === 'register'
+        ? 'Name: 6+ characters, no spaces. Email stays private.'
+        : 'Press OK to sign in.';
+
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: C.rail }} behavior="padding">
-      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 20, paddingTop: insets.top + 20 }} keyboardShouldPersistTaps="handled">
-        <View style={{ backgroundColor: C.main, borderRadius: 18, padding: 22, gap: 14 }}>
-          {adding && (
-            <Pressable onPress={() => zz.cancelAddAccount()}>
-              <Text style={{ color: C.muted }}>‹ Back to {current}</Text>
-            </Pressable>
-          )}
-          <View style={{ alignItems: 'center', gap: 6 }}>
-            <Image source={require('../../assets/icon.png')} style={{ width: 64, height: 64, borderRadius: 16 }} />
-            <Text style={s.h1}>ZirZirCord</Text>
-            <Text style={[s.muted, { textAlign: 'center' }]}>Private sessions with a code. Talk, share your screen, send anything.</Text>
-          </View>
-          <View style={{ flexDirection: 'row', backgroundColor: C.rail, borderRadius: 10, padding: 4 }}>
-            {(['guest', 'login', 'register'] as Tab[]).map((t) => (
-              <Pressable key={t} onPress={() => setTab(t)} style={{ flex: 1, paddingVertical: 8, borderRadius: 7, backgroundColor: tab === t ? C.field : 'transparent' }}>
-                <Text style={{ textAlign: 'center', color: tab === t ? C.fg : C.muted, fontWeight: '600' }}>{t === 'guest' ? 'Guest' : t === 'login' ? 'Sign in' : 'Register'}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {tab !== 'login' && <TextInput style={s.input} placeholder="Display name (6+ characters, no spaces)" placeholderTextColor={C.faint} value={name} onChangeText={setName} maxLength={32} />}
-          {tab !== 'guest' && (
-            <>
-              <TextInput style={s.input} placeholder="Email (never shown to anyone)" placeholderTextColor={C.faint} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
-              <TextInput style={s.input} placeholder="Password" placeholderTextColor={C.faint} value={password} onChangeText={setPassword} secureTextEntry />
-            </>
-          )}
-          {error ? <Text style={{ color: C.danger }}>{error}</Text> : null}
-          <Btn title={tab === 'guest' ? 'Continue as guest' : tab === 'login' ? 'Sign in' : 'Create account'} onPress={submit} busy={busy} disabled={tab !== 'login' && !name.trim()} />
-          <Pressable onPress={() => setShowServer((v) => !v)}>
-            <Text style={[s.muted, { textAlign: 'center' }]}>Server: {zz.api.baseUrl} {showServer ? '▲' : '▼'}</Text>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: P.felt }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, paddingTop: insets.top + 20, paddingBottom: insets.bottom + 20 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {adding && (
+          <Pressable onPress={() => zz.cancelAddAccount()} style={{ alignSelf: 'flex-start', marginBottom: 12 }} accessibilityRole="button">
+            <Text style={{ color: P.cream, fontFamily: TYPED, fontSize: 15 }}>‹ Back to {current}</Text>
           </Pressable>
-          {showServer && <TextInput style={s.input} value={server} onChangeText={setServer} autoCapitalize="none" autoCorrect={false} placeholder="https://your-server" placeholderTextColor={C.faint} />}
-        </View>
+        )}
+        <FlipPhone
+          method={method}
+          open={open}
+          busy={busy}
+          error={error}
+          message={message}
+          fields={fields}
+          onPick={(m) => {
+            setMethod(m);
+            setError('');
+            setOpen(true);
+          }}
+          onOk={submit}
+          onEnd={() => {
+            setOpen(false);
+            setError('');
+          }}
+        />
+        <Text style={{ marginTop: 18, color: P.cream, opacity: 0.72, fontFamily: TYPED, fontSize: 14, textAlign: 'center' }}>
+          {open ? 'End closes the phone.' : 'Press a key to open the phone.'}
+        </Text>
+        <Pressable onPress={() => setShowServer((v) => !v)} accessibilityRole="button" style={{ marginTop: 14, padding: 6 }}>
+          <Text style={{ color: P.cream, opacity: 0.55, fontFamily: TYPED, fontSize: 12, textAlign: 'center' }}>
+            Server: {zz.api.baseUrl} {showServer ? '▲' : '▼'}
+          </Text>
+        </Pressable>
+        {showServer && (
+          <TextInput
+            style={{
+              alignSelf: 'stretch',
+              maxWidth: 320,
+              width: '100%',
+              marginTop: 6,
+              backgroundColor: 'rgba(0,0,0,0.25)',
+              color: P.cream,
+              borderRadius: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              fontFamily: TYPED,
+              fontSize: 14,
+            }}
+            value={server}
+            onChangeText={setServer}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="https://your-server"
+            placeholderTextColor={C.faint}
+            accessibilityLabel="Server address"
+          />
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );

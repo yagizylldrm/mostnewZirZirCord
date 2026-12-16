@@ -93,6 +93,7 @@
   cursor: grabbing;
 }
 .rp-hole:focus-visible {
+  outline: none;
   stroke: #fff;
   stroke-width: 3;
   stroke-dasharray: 4 3;
