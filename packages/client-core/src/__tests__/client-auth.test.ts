@@ -197,6 +197,25 @@ describe('when activating the new account fails', () => {
     await failed;
   });
 
+  it('a switch to a saved account waits for the clean-up write instead of overlapping it', async () => {
+    const { c, stubs } = signedInClient();
+    const cleanup = deferred<undefined>();
+    stubs.removeAccount.mockReturnValue(cleanup.promise);
+    stubs.activate.mockRejectedValue(new Error('secure storage refused the write'));
+    stubs.login.mockResolvedValue(tokens('bob'));
+    stubs.me.mockResolvedValue(user('alice'));
+    c.beginAddAccount();
+    const failed = expect(c.login('b@example.com', 'secret-password')).rejects.toThrow();
+    await vi.waitFor(() => expect(stubs.removeAccount).toHaveBeenCalled());
+    const switching = c.switchAccount('alice');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stubs.switchTo).not.toHaveBeenCalled(); // still waiting for the storage write
+    cleanup.resolve(undefined);
+    await failed;
+    await switching;
+    expect(stubs.switchTo).toHaveBeenCalledWith('alice');
+  });
+
   it('a sign-in still in flight when activation failed is discarded too', async () => {
     const { c, stubs, me } = signedInClient();
     const r1 = deferred<AuthResponse>();

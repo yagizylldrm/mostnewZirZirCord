@@ -166,6 +166,8 @@ export class ZirZirClient {
 
   /** Changes whenever the add-account screen opens or closes; a sign-in started under an older value was cancelled. */
   private authEpoch = 0;
+  /** The storage clean-up of a failed activation, still running. */
+  private rollback: Promise<void> = Promise.resolve();
   /** Past the point of no return: the previous account is being torn down for the new one. */
   private committingSignIn = false;
 
@@ -189,6 +191,7 @@ export class ZirZirClient {
         // removeAccount drops the credentials from memory synchronously; the UI follows at once, before any
         // await, so a late storage write cannot reset an account switch that finished in the meantime.
         const forgotten = this.api.removeAccount(r.user.id).catch(() => {});
+        this.rollback = forgotten; // an account switch writes to the same storage: it waits for this
         this.resetToSignedOut();
         void this.api.revoke(r.refreshToken);
         await forgotten;
@@ -239,6 +242,7 @@ export class ZirZirClient {
   async switchAccount(userId: string) {
     if (userId === this.state.me?.id) return;
     await this.teardown();
+    await this.rollback;
     if (!(await this.api.switchTo(userId))) return this.afterAccountGone();
     try {
       await this.loadCurrentAccount();
