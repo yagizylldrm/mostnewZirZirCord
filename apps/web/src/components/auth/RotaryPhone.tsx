@@ -67,6 +67,8 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   const wheelRef = useRef<SVGGElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
+  /** When a pointer last pressed or released on the dial: a click right after belongs to that gesture, not to assistive technology. */
+  const lastPointer = useRef(0);
   const spinning = useRef(false);
   const timers = useRef<number[]>([]);
   const holeRefs = useRef<Partial<Record<Method, SVGCircleElement | null>>>({});
@@ -120,6 +122,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   function onHoleDown(e: PointerEvent<SVGCircleElement>, hole: Method) {
+    lastPointer.current = performance.now();
     if (spinning.current || e.button !== 0) return;
     e.preventDefault();
     holeRefs.current[hole]?.focus({ preventScroll: true });
@@ -151,6 +154,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   function onUp() {
+    lastPointer.current = performance.now();
     const d = drag.current;
     if (!d) return;
     drag.current = null;
@@ -173,6 +177,16 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     e.preventDefault();
     holeRefs.current[next]?.focus();
     dial(next);
+  }
+
+  /**
+   * A click that no pointer gesture on the dial produced: a screen reader's "activate", or a script's click().
+   * Pointer users dial through the drag handlers above, so their clicks are skipped.
+   */
+  function onHoleClick(hole: Method) {
+    if (performance.now() - lastPointer.current < 800) return;
+    holeRefs.current[hole]?.focus({ preventScroll: true });
+    dial(hole);
   }
 
   function pickUp() {
@@ -308,6 +322,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
                       aria-label={methodName[k]}
                       tabIndex={k === m ? 0 : -1}
                       onPointerDown={(e) => onHoleDown(e, k)}
+                      onClick={() => onHoleClick(k)}
                       onKeyDown={(e) => onHoleKey(e, k)}
                     />
                   );
@@ -365,8 +380,9 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
           onClick={() => (open ? hangUp() : pickUp())}
           aria-label={open ? `Hang up (${methodName[m]})` : `Pick up to continue: ${methodName[m]}`}
         >
-          <span key={m} aria-live="polite">
-            {methodName[m]}
+          {/* The live region stays mounted so a screen reader announces the new method; the inner span restarts the typing animation. */}
+          <span aria-live="polite" aria-atomic="true">
+            <span key={m}>{methodName[m]}</span>
           </span>
         </button>
         <p className={open ? 'rotary-hint is-hidden' : 'rotary-hint'}>Dial a method, then pick up the handset.</p>

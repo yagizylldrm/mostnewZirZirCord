@@ -30,7 +30,7 @@ export const P = {
   lcd: '#a8c79a',
   lcdDim: '#7f9c74',
   lcdInk: '#1f2b1a',
-  ok: '#23934f',
+  ok: '#1b7a43', // white label on it: 5.4:1
   end: '#d0352b',
 };
 

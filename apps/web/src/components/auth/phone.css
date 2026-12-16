@@ -479,19 +479,20 @@
 }
 .flip__call,
 .flip__end {
-  height: 34px;
-  border-radius: 17px;
+  height: 44px; /* touch target: at least 44 CSS px */
+  border-radius: 22px;
   font: 600 14px/1 var(--font-sans);
   color: #fff;
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.35),
     0 2px 0 rgb(0 0 0 / 0.3);
 }
+/* White labels: every stop of both gradients keeps at least 4.5:1 against #fff. */
 .flip__call {
-  background: linear-gradient(#3fbf6f, #1e8a47);
+  background: linear-gradient(#218449, #1b7a43);
 }
 .flip__end {
-  background: linear-gradient(#ef5a50, #b3261e);
+  background: linear-gradient(#d33d34, #b3261e);
 }
 .flip__call:active:not(:disabled),
 .flip__end:active {

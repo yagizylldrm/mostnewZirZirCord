@@ -162,7 +162,7 @@ export function FlipPhone({ form: f }: { form: AuthForm }) {
                 </>
               )}
               {f.error ? (
-                <p className="flip__msg flip__msg--err" role="alert">
+                <p className="flip__msg flip__msg--err" id="flip-name-hint" role="alert">
                   {f.error}
                 </p>
               ) : (
