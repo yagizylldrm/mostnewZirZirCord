@@ -45,14 +45,23 @@ export function usePhonePrefs() {
 }
 
 // The system's Reduce Motion setting (iOS Settings > Accessibility > Motion, Android "Remove animations"), kept current for the app's lifetime.
-let reduceMotion = false;
+// Until the first answer arrives it is assumed ON (no motion): the question is answered within moments, and a late "off" is harmless.
+let reduceMotion = true;
+let reduceMotionSeen = false;
 const setReduceMotion = (on: boolean) => {
   if (reduceMotion === on) return;
   reduceMotion = on;
   for (const l of prefListeners) l();
 };
-AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion).catch(() => {});
-AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+AccessibilityInfo.isReduceMotionEnabled()
+  .then((on) => {
+    if (!reduceMotionSeen) setReduceMotion(on); // an event that arrived first is newer than this answer
+  })
+  .catch(() => setReduceMotion(false));
+AccessibilityInfo.addEventListener('reduceMotionChanged', (on) => {
+  reduceMotionSeen = true;
+  setReduceMotion(on);
+});
 
 /** Skip animations: the user's switch, or the system's Reduce Motion setting. */
 export function phoneStill() {

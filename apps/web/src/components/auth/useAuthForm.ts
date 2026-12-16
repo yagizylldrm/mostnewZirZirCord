@@ -2,7 +2,7 @@ import { createSignInFlow, type SignInFlow, type SignInFlowView } from '@zirzirc
 import { nameProblem } from '@zirzircord/shared';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { zz } from '../../lib/zz';
-import { type PhoneSound, RING_MS, phoneStill, playPhone, setRinging } from './phoneSounds';
+import { type PhoneSound, RING_MS, phoneStill, playPhone, setRinging, unlockPhoneAudio } from './phoneSounds';
 
 export type Method = 'guest' | 'login' | 'register';
 export const METHODS: Method[] = ['guest', 'login', 'register'];
@@ -63,6 +63,7 @@ export function useAuthForm(ring: PhoneSound) {
     if (flow.active) return;
     const problem = check();
     if (problem) return setError(problem);
+    unlockPhoneAudio(); // still inside the click / key press: the ring will play after the request answers
     await flow.submit(() => {
       if (method === 'guest') return zz.guest(name.trim());
       if (method === 'login') return zz.login(email, password);

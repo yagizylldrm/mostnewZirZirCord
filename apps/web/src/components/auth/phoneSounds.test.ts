@@ -3,16 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type Reply = { ok?: boolean; status?: number; type?: string; body?: string };
 
 /** Stand-ins for the browser: fetch, and an AudioContext that "decodes" any body except 'BAD'. */
-function browser(reply: (url: string) => Reply | Error) {
+function browser(reply: (url: string) => Reply | Error, opts: { state?: string; ctorThrows?: boolean; resumeRejects?: boolean } = {}) {
   const sources: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = [];
   const decode = vi.fn(async (data: { text: string }) => {
     if (data.text === 'BAD') throw new Error('EncodingError');
     return { decoded: data.text };
   });
+  const resume = vi.fn(() => (opts.resumeRejects ? Promise.reject(new Error('NotAllowedError')) : Promise.resolve()));
   class FakeAudioContext {
-    state = 'running';
+    state = opts.state ?? 'running';
     destination = {};
-    resume = vi.fn();
+    resume = resume;
+    constructor() {
+      if (opts.ctorThrows) throw new Error('AudioContext is blocked');
+    }
     decodeAudioData = decode;
     createGain = () => ({ gain: { value: 1 }, connect: vi.fn() });
     createBufferSource = () => {
@@ -33,7 +37,7 @@ function browser(reply: (url: string) => Reply | Error) {
   });
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('fetch', fetchMock);
-  return { fetchMock, decode, sources };
+  return { fetchMock, decode, sources, resume };
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -163,6 +167,36 @@ describe('phone sound loading', () => {
     m.preloadPhoneSounds(['tick']);
     await flush();
     expect(b.fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a sound that finished loading after Sound was switched off', async () => {
+    const b = browser(() => ({}));
+    const m = await loadModule();
+    m.playPhone('ring-bell');
+    m.setPhonePrefs({ sound: false });
+    await flush();
+    expect(b.sources).toHaveLength(0);
+  });
+
+  it('unlockPhoneAudio() resumes a suspended context from inside the gesture, and a refused resume is harmless', async () => {
+    const b = browser(() => ({}), { state: 'suspended', resumeRejects: true });
+    const m = await loadModule();
+    m.unlockPhoneAudio();
+    expect(b.resume).toHaveBeenCalledTimes(1);
+    await flush(); // no unhandled rejection
+    m.setPhonePrefs({ sound: false });
+    m.unlockPhoneAudio(); // Sound off: nothing to unlock
+    expect(b.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays silent, without throwing, when the browser refuses to create an AudioContext', async () => {
+    const b = browser(() => ({}), { ctorThrows: true });
+    const m = await loadModule();
+    expect(() => m.playPhone('tick').stop()).not.toThrow();
+    expect(() => m.preloadPhoneSounds(['tick'])).not.toThrow();
+    m.unlockPhoneAudio();
+    await flush();
+    expect(b.fetchMock).not.toHaveBeenCalled();
   });
 
   it('stop() before the file has loaded means it never starts', async () => {

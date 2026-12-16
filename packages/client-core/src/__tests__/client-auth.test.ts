@@ -99,8 +99,26 @@ describe.each([
   });
 });
 
+describe('two sign-ins at once', () => {
+  it('only the first activates; the second is discarded and its session revoked', async () => {
+    const { c, stubs, me } = signedInClient();
+    const activation = deferred<undefined>();
+    stubs.activate.mockReturnValue(activation.promise);
+    stubs.login.mockResolvedValueOnce(tokens('bob')).mockResolvedValueOnce(tokens('carol'));
+    const first = c.login('b@example.com', 'secret-password');
+    await vi.waitFor(() => expect(stubs.activate).toHaveBeenCalledTimes(1));
+    expect(await c.login('c@example.com', 'secret-password')).toBe(false);
+    expect(stubs.revoke).toHaveBeenCalledWith('refresh-carol');
+    expect(stubs.activate).toHaveBeenCalledTimes(1);
+    activation.resolve(undefined);
+    expect(await first).toBe(true);
+    expect(me()).toBe('bob');
+    expect(c.cancelAddAccount()).toBe(true); // nothing is committing any more
+  });
+});
+
 describe('first sign-in (nobody signed in)', () => {
-  it('is not affected by add-account cancellation', async () => {
+  it('signs in normally: nothing to cancel, and Back is not refused afterwards', async () => {
     const { c, stubs, me } = signedInClient();
     c.store.setState({ me: null } as never);
     stubs.login.mockResolvedValue(tokens('bob'));

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, type MouseEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { IndexCard } from './IndexCard';
 import { phoneStill, playPhone } from './phoneSounds';
 import { type AuthForm, METHODS, type Method, methodName } from './useAuthForm';
@@ -67,8 +67,6 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   const wheelRef = useRef<SVGGElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
-  /** When a pointer last pressed or released on the dial: a click right after belongs to that gesture, not to assistive technology. */
-  const lastPointer = useRef(0);
   const spinning = useRef(false);
   const timers = useRef<number[]>([]);
   const holeRefs = useRef<Partial<Record<Method, SVGCircleElement | null>>>({});
@@ -122,7 +120,6 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   function onHoleDown(e: PointerEvent<SVGCircleElement>, hole: Method) {
-    lastPointer.current = performance.now();
     if (spinning.current || e.button !== 0) return;
     e.preventDefault();
     holeRefs.current[hole]?.focus({ preventScroll: true });
@@ -154,7 +151,6 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   function onUp() {
-    lastPointer.current = performance.now();
     const d = drag.current;
     if (!d) return;
     drag.current = null;
@@ -180,11 +176,12 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   /**
-   * A click that no pointer gesture on the dial produced: a screen reader's "activate", or a script's click().
-   * Pointer users dial through the drag handlers above, so their clicks are skipped.
+   * A click that no pointer gesture produced: a screen reader's "activate", or a script's click().
+   * Pointer users dial through the drag handlers above, so clicks that come from a mouse, finger or pen are skipped:
+   * they carry a pointerType (modern browsers) or a click count above zero (older ones).
    */
-  function onHoleClick(hole: Method) {
-    if (performance.now() - lastPointer.current < 800) return;
+  function onHoleClick(e: MouseEvent<SVGCircleElement>, hole: Method) {
+    if ((e.nativeEvent as globalThis.PointerEvent).pointerType || e.detail > 0) return;
     holeRefs.current[hole]?.focus({ preventScroll: true });
     dial(hole);
   }
@@ -322,7 +319,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
                       aria-label={methodName[k]}
                       tabIndex={k === m ? 0 : -1}
                       onPointerDown={(e) => onHoleDown(e, k)}
-                      onClick={() => onHoleClick(k)}
+                      onClick={(e) => onHoleClick(e, k)}
                       onKeyDown={(e) => onHoleKey(e, k)}
                     />
                   );

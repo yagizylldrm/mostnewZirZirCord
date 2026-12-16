@@ -59,7 +59,7 @@ describe('sign-in flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(s.ringing).toBe(false);
     expect(last()).toEqual({ busy: false, connected: false, error: '' });
-    expect(s.stopped).toBe(0); // the ring plays out; it is not cut off when the app opens
+    expect(s.stopped).toBe(1); // the app opening ends the ring, also one that is still loading
     expect(s.listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -95,6 +95,31 @@ describe('sign-in flow', () => {
     expect(s.ringing).toBe(false);
     expect(last()).toEqual({ busy: false, connected: false, error: '' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('the ring sound', () => {
+    it('failing to start does not strand the form: the phone rings silently and the app opens', async () => {
+      const { s, flow, last } = rig({
+        playRing: () => {
+          throw new Error('audio blocked');
+        },
+      });
+      s.signedIn = true;
+      await flow.submit(async () => true);
+      expect(last()).toEqual({ busy: true, connected: true, error: '' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(s.ringing).toBe(false);
+      expect(last()).toEqual({ busy: false, connected: false, error: '' });
+    });
+
+    it('is stopped when the app opens, so a ring still loading cannot start inside the app', async () => {
+      const stop = vi.fn();
+      const { s, flow } = rig({ playRing: () => ({ stop }) });
+      s.signedIn = true;
+      await flow.submit(async () => true);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(stop).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('the session is lost right after a successful login', () => {
@@ -205,6 +230,25 @@ describe('sign-in flow', () => {
       await vi.advanceTimersByTimeAsync(1400);
       expect(s.ringing).toBe(false);
       expect(s.played).toBe(2);
+    });
+
+    it('a late answer from a cancelled attempt cannot disturb the next attempt', async () => {
+      const { s, flow, last } = rig();
+      const first = request();
+      void flow.submit(first.run);
+      flow.cancel();
+      const second = request();
+      const done = flow.submit(second.run);
+      s.signedIn = true;
+      first.resolve(true); // the cancelled attempt answers now, while the second is still in flight
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.played).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(last()).toEqual({ busy: true, connected: false, error: '' });
+      second.resolve(true);
+      await done;
+      expect(s.played).toBe(1);
+      expect(last().connected).toBe(true);
     });
 
     it('is a harmless no-op when nothing is going on', () => {

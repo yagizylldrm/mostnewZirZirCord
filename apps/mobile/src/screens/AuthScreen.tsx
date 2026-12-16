@@ -59,8 +59,10 @@ export function AuthScreen() {
     if (flow.active) return;
     const problem = check();
     if (problem) return setError(problem);
+    // Adding an account stays on the current server: replacing the client while Back may be pressed would strand the user on another one.
+    const switchServer = !adding && server.replace(/\/$/, '') !== zz.api.baseUrl;
     await flow.submit(async (signal) => {
-      if (server.replace(/\/$/, '') !== zz.api.baseUrl) await initClient(server.trim());
+      if (switchServer) await initClient(server.trim());
       if (signal.aborted) return false; // Back was pressed while the server was being switched
       if (method === 'guest') return zz.guest(name.trim());
       if (method === 'login') return zz.login(email.trim(), password);
@@ -142,6 +144,7 @@ export function AuthScreen() {
             // Back drops a sign-in that is still in flight, then returns to the current account. Too late once the new account is being activated.
             onPress={() => {
               if (zz.cancelAddAccount()) flow.cancel();
+              else zz.notify('Switching accounts: one moment.');
             }}
             style={{ alignSelf: 'flex-start', marginBottom: 12 }}
             accessibilityRole="button"
@@ -174,12 +177,16 @@ export function AuthScreen() {
         <Text style={{ marginTop: 18, color: P.cream, opacity: 0.72, fontFamily: TYPED, fontSize: 14, textAlign: 'center' }}>
           {open ? 'End closes the phone.' : 'Press a key to open the phone.'}
         </Text>
-        <Pressable onPress={() => setShowServer((v) => !v)} accessibilityRole="button" style={{ marginTop: 14, padding: 6 }}>
-          <Text style={{ color: P.cream, opacity: 0.55, fontFamily: TYPED, fontSize: 12, textAlign: 'center' }}>
-            Server: {zz.api.baseUrl} {showServer ? '▲' : '▼'}
-          </Text>
-        </Pressable>
-        {showServer && (
+        {adding ? (
+          <Text style={{ marginTop: 14, padding: 6, color: P.cream, opacity: 0.55, fontFamily: TYPED, fontSize: 12, textAlign: 'center' }}>Server: {zz.api.baseUrl}</Text>
+        ) : (
+          <Pressable onPress={() => setShowServer((v) => !v)} accessibilityRole="button" style={{ marginTop: 14, padding: 6 }}>
+            <Text style={{ color: P.cream, opacity: 0.55, fontFamily: TYPED, fontSize: 12, textAlign: 'center' }}>
+              Server: {zz.api.baseUrl} {showServer ? '▲' : '▼'}
+            </Text>
+          </Pressable>
+        )}
+        {showServer && !adding && (
           <TextInput
             style={{
               alignSelf: 'stretch',

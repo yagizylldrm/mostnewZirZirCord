@@ -73,10 +73,18 @@ describe('memberGroups', () => {
     expect(memberGroups(view([{ id: 'old', deleted: true }], [])).length).toBe(0);
   });
 
-  it('puts everyone under Away when nobody is present, and survives a view without roles', () => {
-    const v = view([{ id: 'a' }, { id: 'b', role: 'OWNER' }], []);
+  it('puts everyone under Away when nobody is present', () => {
+    expect(shape(view([{ id: 'a' }, { id: 'b', role: 'OWNER' }], []))).toEqual([['Away', ['a', 'b']]]);
+  });
+
+  it('survives a view without a roles list (older snapshot), also with people present', () => {
+    const v = view([{ id: 'a' }, { id: 'b', role: 'OWNER' }, { id: 'c' }], ['a', 'b']);
     (v as { roles?: RoleDTO[] }).roles = undefined;
-    expect(shape(v)).toEqual([['Away', ['a', 'b']]]);
+    expect(shape(v)).toEqual([
+      ['Owner', ['b']],
+      ['Here now', ['a']],
+      ['Away', ['c']],
+    ]);
   });
 
   it('ignores role ids that no longer exist', () => {

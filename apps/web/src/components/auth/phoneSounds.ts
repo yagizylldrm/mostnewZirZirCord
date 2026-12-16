@@ -9,8 +9,24 @@ let ctx: AudioContext | null = null;
 const buffers = new Map<PhoneSound, Promise<AudioBuffer | null>>();
 
 function audio() {
-  if (!ctx && typeof AudioContext !== 'undefined') ctx = new AudioContext();
+  if (!ctx && typeof AudioContext !== 'undefined') {
+    try {
+      ctx = new AudioContext();
+    } catch {
+      /* audio is blocked or unsupported here: the phone stays silent */
+    }
+  }
   return ctx;
+}
+
+/**
+ * Call from inside a user gesture (the submit click / key press). Browsers, Safari above all, only let an
+ * AudioContext start from a gesture, and the ring plays later, after the login request has answered.
+ */
+export function unlockPhoneAudio() {
+  if (!prefs.sound) return;
+  const c = audio();
+  if (c && c.state === 'suspended') c.resume().catch(() => {});
 }
 
 /** After a failed load the next request retries, but not sooner than this (a dead network must not refetch on every dial tick). */
@@ -111,9 +127,10 @@ export function playPhone(name: PhoneSound, volume = 0.6): PhonePlayback {
   if (!prefs.sound) return handle;
   const c = audio();
   if (!c) return handle;
-  if (c.state === 'suspended') void c.resume();
+  if (c.state === 'suspended') c.resume().catch(() => {});
   void load(name).then((buf) => {
-    if (!buf || stopped) return;
+    // Re-checked here: the file may have taken a while, and Sound may have been switched off meanwhile.
+    if (!buf || stopped || !prefs.sound) return;
     const s = c.createBufferSource();
     const gain = c.createGain();
     gain.gain.value = volume;

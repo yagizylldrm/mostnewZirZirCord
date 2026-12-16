@@ -50,6 +50,7 @@ export function AuthScreen() {
           // Back drops a sign-in that is still in flight, then returns to the current account. Too late once the new account is being activated.
           onClick={() => {
             if (zz.cancelAddAccount()) form.cancel();
+            else zz.notify('Switching accounts: one moment.');
           }}
           className="desk-back"
         >

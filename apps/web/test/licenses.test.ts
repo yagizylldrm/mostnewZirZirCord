@@ -10,7 +10,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { de
 const fonts = Object.keys(pkg.dependencies).filter((d) => d.startsWith('@fontsource/'));
 const licenseFile = (font: string) => join(root, 'public', 'licenses', `OFL-${font.split('/')[1]}.txt`);
 
-describe('font licences are distributed with the web build', () => {
+// Checks the source of the distribution (public/ is copied into every build as is); the built output was checked by hand per release.
+describe('font licences shipped with the web build (public/licenses)', () => {
   it('the web app bundles at least the two sign-in fonts', () => {
     expect(fonts).toEqual(expect.arrayContaining(['@fontsource/courier-prime', '@fontsource/vt323']));
   });

@@ -28,7 +28,7 @@ export interface SignInFlowDeps {
   setRinging(on: boolean): void;
   /** Animations are off (the user's switch or the system's reduced-motion setting): no ring, straight in. */
   still(): boolean;
-  /** Starts the ring sound; the returned handle silences it. */
+  /** Starts the ring sound; the returned handle silences it (also when the sound has not started yet). */
   playRing(): { stop(): void } | void;
   onChange(view: SignInFlowView): void;
 }
@@ -60,13 +60,17 @@ export function createSignInFlow(deps: SignInFlowDeps): SignInFlow {
 
   const emit = (v: Partial<SignInFlowView>) => deps.onChange({ ...IDLE, ...v });
 
-  /** Releases everything an attempt holds. */
-  function release({ silence }: { silence: boolean }) {
+  /** Releases everything an attempt holds: the timer, the subscription, the ring sound (also one that has not started yet) and the hold on the app. */
+  function release() {
     if (timer) clearTimeout(timer);
     timer = null;
     unsubscribe?.();
     unsubscribe = null;
-    if (silence) playback?.stop();
+    try {
+      playback?.stop();
+    } catch {
+      /* a sound that cannot be stopped is not worth failing the sign-in */
+    }
     playback = null;
     abort = null;
     phase = 'idle';
@@ -74,13 +78,13 @@ export function createSignInFlow(deps: SignInFlowDeps): SignInFlow {
   }
 
   function fail(message: string) {
-    release({ silence: true });
+    release();
     emit({ error: message });
   }
 
+  /** The ring is over: the app opens, and a ring that is still loading must not start inside it. */
   function finish() {
-    // The ring ran its course: leave the sound to play out, open the app.
-    release({ silence: false });
+    release();
     emit({});
   }
 
@@ -104,10 +108,9 @@ export function createSignInFlow(deps: SignInFlowDeps): SignInFlow {
     if (id !== attempt) return;
     if (!signedIn) {
       // The client discarded the answer (Back was pressed): nothing to ring for.
-      release({ silence: true });
+      release();
       return emit({});
-    }
-    if (!deps.isSignedIn()) return fail(SIGNED_OUT_DURING_SIGN_IN);
+    }    if (!deps.isSignedIn()) return fail(SIGNED_OUT_DURING_SIGN_IN);
 
     if (deps.still()) return finish();
 
@@ -116,7 +119,11 @@ export function createSignInFlow(deps: SignInFlowDeps): SignInFlow {
     unsubscribe = deps.subscribe(() => {
       if (id === attempt && phase === 'ringing' && !deps.isSignedIn()) fail(SIGNED_OUT_DURING_SIGN_IN);
     });
-    playback = deps.playRing() ?? null;
+    try {
+      playback = deps.playRing() ?? null;
+    } catch {
+      /* no sound (blocked or unsupported audio): the phone still "rings" silently and the app still opens */
+    }
     timer = setTimeout(() => {
       if (id !== attempt) return;
       if (!deps.isSignedIn()) return fail(SIGNED_OUT_DURING_SIGN_IN);
@@ -128,7 +135,7 @@ export function createSignInFlow(deps: SignInFlowDeps): SignInFlow {
     if (phase === 'idle') return;
     attempt++; // the attempt's late results are ignored from here on
     abort?.abort();
-    release({ silence: true });
+    release();
     emit({});
   }
 

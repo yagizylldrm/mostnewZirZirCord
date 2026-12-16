@@ -163,7 +163,8 @@ export class ZirZirClient {
 
   /** Activates a freshly authenticated account (leaving the previous one's sessions first). */
   private async signIn(r: AuthResponse, epoch: number) {
-    if (epoch !== this.authEpoch) {
+    // Cancelled with Back, or another sign-in is already taking over: only one may activate an account at a time.
+    if (epoch !== this.authEpoch || this.committingSignIn) {
       void this.api.revoke(r.refreshToken); // nobody will use this session
       return false;
     }
