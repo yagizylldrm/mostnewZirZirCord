@@ -1,6 +1,5 @@
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Animated,
   Easing,
@@ -44,7 +43,7 @@ type Props = {
   busy: boolean;
   /** Signed in: the phone rings before the app opens. */
   connected: boolean;
-  /** Animations switched off: open, close and ring without motion. */
+  /** No motion: the Animations switch is off, or the system's Reduce Motion is on. Open, close and ring without moving. */
   still: boolean;
   error: string;
   message: string;
@@ -88,17 +87,16 @@ export function FlipPhone({ method, open, busy, connected, still, error, message
   }, [connected, shake, still]);
 
   useEffect(() => {
-    let cancelled = false;
-    AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
-      if (cancelled) return;
-      const timing = { duration: reduce || still ? 0 : 620, easing: Easing.bezier(0.3, 0.8, 0.25, 1) };
-      Animated.timing(h, { ...timing, toValue: open ? H * 2 : H, useNativeDriver: false }).start();
-      Animated.timing(v, { ...timing, toValue: open ? 1 : 0, useNativeDriver: true }).start(({ finished }) => {
-        if (finished && open) firstInput.current?.focus();
-      });
+    const timing = { duration: still ? 0 : 620, easing: Easing.bezier(0.3, 0.8, 0.25, 1) };
+    const height = Animated.timing(h, { ...timing, toValue: open ? H * 2 : H, useNativeDriver: false });
+    const flip = Animated.timing(v, { ...timing, toValue: open ? 1 : 0, useNativeDriver: true });
+    height.start();
+    flip.start(({ finished }) => {
+      if (finished && open) firstInput.current?.focus();
     });
     return () => {
-      cancelled = true;
+      height.stop();
+      flip.stop();
     };
   }, [open, v, h, still]);
 
@@ -121,7 +119,13 @@ export function FlipPhone({ method, open, busy, connected, still, error, message
         }}
       >
         {/* keypad half */}
-        <View style={[st.shell, st.base]} pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}>
+        {/* Hidden faces are taken out of the accessibility tree on both platforms: accessibilityElementsHidden is iOS-only, importantForAccessibility is Android's. */}
+        <View
+          style={[st.shell, st.base]}
+          pointerEvents={open ? 'auto' : 'none'}
+          accessibilityElementsHidden={!open}
+          importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+        >
           <View style={st.hinge} />
           <View style={st.nav}>
             <Pressable
@@ -161,6 +165,7 @@ export function FlipPhone({ method, open, busy, connected, still, error, message
           style={[st.shell, st.lidClosed, { transformOrigin: 'top' }, outerStyle]}
           pointerEvents={open ? 'none' : 'auto'}
           accessibilityElementsHidden={open}
+          importantForAccessibility={open ? 'no-hide-descendants' : 'auto'}
         >
           <View style={st.speaker} />
           <View style={st.miniLcd}>
@@ -186,6 +191,7 @@ export function FlipPhone({ method, open, busy, connected, still, error, message
           style={[st.shell, st.lidOpen, { transformOrigin: 'bottom' }, innerStyle]}
           pointerEvents={open ? 'auto' : 'none'}
           accessibilityElementsHidden={!open}
+          importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
         >
           <View style={st.speaker} />
           <View style={st.lcd}>
@@ -297,7 +303,7 @@ const st = StyleSheet.create({
     borderBottomColor: '#868c94',
   },
   nav: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  pill: { flex: 1, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 3, borderBottomColor: 'rgba(0,0,0,0.25)' },
+  pill: { flex: 1, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 3, borderBottomColor: 'rgba(0,0,0,0.25)' },
   pillText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   pressed: { transform: [{ translateY: 1 }], opacity: 0.9 },
   dpad: { width: 52, height: 52, borderRadius: 26, backgroundColor: P.chrome, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 3, borderBottomColor: '#868c94' },
@@ -333,8 +339,8 @@ const st = StyleSheet.create({
   lcdText: { color: P.lcdInk, fontFamily: PIXEL },
   sideKeys: { marginTop: 'auto', alignSelf: 'stretch', gap: 10 },
   sideKey: {
-    height: 40,
-    borderRadius: 20,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: P.chrome,
     borderTopWidth: 1,
     borderTopColor: '#fff',

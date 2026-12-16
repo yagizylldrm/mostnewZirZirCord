@@ -1,5 +1,6 @@
+import { createSignInFlow, type SignInFlow, type SignInFlowView } from '@zirzircord/client-core';
 import { nameProblem } from '@zirzircord/shared';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { zz } from '../../lib/zz';
 import { type PhoneSound, RING_MS, phoneStill, playPhone, setRinging } from './phoneSounds';
 
@@ -21,10 +22,25 @@ export function useAuthForm(ring: PhoneSound) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  /** Signed in; the phone is ringing before the app opens. */
-  const [connected, setConnected] = useState(false);
+  // busy: request in flight or phone ringing. connected: signed in, the phone is ringing before the app opens.
+  const [view, setView] = useState<SignInFlowView>({ busy: false, connected: false, error: '' });
+
+  // The sequence itself (one attempt at a time, cancel, timers, ring) lives in client-core, shared with the mobile app.
+  const ringSound = useRef(ring);
+  ringSound.current = ring;
+  const flowRef = useRef<SignInFlow | null>(null);
+  flowRef.current ??= createSignInFlow({
+    ringMs: RING_MS,
+    isSignedIn: () => !!zz.state.me,
+    subscribe: (l) => zz.store.subscribe(l),
+    setRinging,
+    still: phoneStill,
+    playRing: () => playPhone(ringSound.current, 0.7),
+    onChange: setView,
+  });
+  const flow = flowRef.current;
+  // Leaving the screen drops an unfinished attempt: no late timer, ring or hold on the app.
+  useEffect(() => () => flow.cancel(), [flow]);
 
   /** Catches empty or short fields here, so the error shows on the card / screen instead of a browser bubble. */
   function check(): string | null {
@@ -40,30 +56,18 @@ export function useAuthForm(ring: PhoneSound) {
     return null;
   }
 
+  const setError = (error: string) => setView((v) => ({ ...v, error }));
+
   async function submit(e?: FormEvent) {
     e?.preventDefault();
-    if (busy) return;
+    if (flow.active) return;
     const problem = check();
     if (problem) return setError(problem);
-    setBusy(true);
-    setError('');
-    // Hold the app back until the phone has rung.
-    setRinging(true);
-    try {
-      if (method === 'guest') await zz.guest(name.trim());
-      else if (method === 'login') await zz.login(email, password);
-      else await zz.register(name.trim(), email, password);
-    } catch (err) {
-      setRinging(false);
-      setBusy(false);
-      setError(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    // Animations off: straight into the app, no ring.
-    if (phoneStill()) return setRinging(false);
-    setConnected(true);
-    playPhone(ring, 0.7);
-    window.setTimeout(() => setRinging(false), RING_MS);
+    await flow.submit(() => {
+      if (method === 'guest') return zz.guest(name.trim());
+      if (method === 'login') return zz.login(email, password);
+      return zz.register(name.trim(), email, password);
+    });
   }
 
   return {
@@ -78,11 +82,13 @@ export function useAuthForm(ring: PhoneSound) {
     setEmail,
     password,
     setPassword,
-    busy,
-    connected,
-    error,
+    busy: view.busy,
+    connected: view.connected,
+    error: view.error,
     setError,
     submit,
+    /** Drops the sign-in in progress (Back to the previous account). */
+    cancel: () => flow.cancel(),
   };
 }
 

@@ -1,9 +1,10 @@
+import { type SignInFlow, type SignInFlowView, createSignInFlow } from '@zirzircord/client-core';
 import { nameProblem } from '@zirzircord/shared';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FlipPhone, type Method } from '../components/FlipPhone';
-import { RING_MS, getPhonePrefs, playPhone, setPhonePrefs, setRinging, usePhonePrefs } from '../phoneSounds';
+import { RING_MS, phoneStill, playPhone, setPhonePrefs, setRinging, usePhonePrefs, usePhoneStill } from '../phoneSounds';
 import { C, P } from '../theme';
 import { initClient, useApp, zz } from '../zz';
 
@@ -18,10 +19,27 @@ export function AuthScreen() {
   const [password, setPassword] = useState('');
   const [server, setServer] = useState(zz.api.baseUrl);
   const [showServer, setShowServer] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [connected, setConnected] = useState(false);
+  // busy: request in flight or phone ringing. connected: signed in, the phone is ringing before the app opens.
+  const [{ busy, connected, error }, setView] = useState<SignInFlowView>({ busy: false, connected: false, error: '' });
+  const setError = (e: string) => setView((v) => ({ ...v, error: e }));
   const prefs = usePhonePrefs();
+  const still = usePhoneStill(); // the Animations switch, or the system's Reduce Motion
+
+  // The sequence itself (one attempt at a time, cancel, timers, ring) lives in client-core, shared with the web app.
+  // `zz` is looked up at call time: initClient() replaces it when the user points the app at another server.
+  const flowRef = useRef<SignInFlow | null>(null);
+  flowRef.current ??= createSignInFlow({
+    ringMs: RING_MS,
+    isSignedIn: () => !!zz.state.me,
+    subscribe: (l) => zz.store.subscribe(l),
+    setRinging,
+    still: phoneStill,
+    playRing: () => playPhone('ring-cell'),
+    onChange: setView,
+  });
+  const flow = flowRef.current;
+  // Leaving the screen drops an unfinished attempt: no late timer, ring or hold on the app.
+  useEffect(() => () => flow.cancel(), [flow]);
   const { adding, current } = useApp((st) => ({ adding: st.addingAccount && !!st.me, current: st.me?.displayName }));
 
   function check(): string | null {
@@ -38,29 +56,16 @@ export function AuthScreen() {
   }
 
   const submit = async () => {
-    if (busy) return;
+    if (flow.active) return;
     const problem = check();
     if (problem) return setError(problem);
-    setBusy(true);
-    setError('');
-    // Hold the app back until the phone has rung.
-    setRinging(true);
-    try {
+    await flow.submit(async (signal) => {
       if (server.replace(/\/$/, '') !== zz.api.baseUrl) await initClient(server.trim());
-      if (method === 'guest') await zz.guest(name.trim());
-      else if (method === 'login') await zz.login(email.trim(), password);
-      else await zz.register(name.trim(), email.trim(), password);
-    } catch (e) {
-      setRinging(false);
-      setBusy(false);
-      setError(e instanceof Error ? e.message : String(e));
-      return;
-    }
-    // Animations off: straight into the app, no ring.
-    if (!getPhonePrefs().motion) return setRinging(false);
-    setConnected(true);
-    playPhone('ring-cell');
-    setTimeout(() => setRinging(false), RING_MS);
+      if (signal.aborted) return false; // Back was pressed while the server was being switched
+      if (method === 'guest') return zz.guest(name.trim());
+      if (method === 'login') return zz.login(email.trim(), password);
+      return zz.register(name.trim(), email.trim(), password);
+    });
   };
 
   const nameField = {
@@ -133,7 +138,14 @@ export function AuthScreen() {
           })}
         </View>
         {adding && (
-          <Pressable onPress={() => zz.cancelAddAccount()} style={{ alignSelf: 'flex-start', marginBottom: 12 }} accessibilityRole="button">
+          <Pressable
+            // Back drops a sign-in that is still in flight, then returns to the current account. Too late once the new account is being activated.
+            onPress={() => {
+              if (zz.cancelAddAccount()) flow.cancel();
+            }}
+            style={{ alignSelf: 'flex-start', marginBottom: 12 }}
+            accessibilityRole="button"
+          >
             <Text style={{ color: P.cream, fontFamily: TYPED, fontSize: 15 }}>‹ Back to {current}</Text>
           </Pressable>
         )}
@@ -142,7 +154,7 @@ export function AuthScreen() {
           open={open}
           busy={busy}
           connected={connected}
-          still={!prefs.motion}
+          still={still}
           error={error}
           message={message}
           fields={fields}

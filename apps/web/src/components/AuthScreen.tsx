@@ -25,10 +25,11 @@ function useNarrow() {
 export function AuthScreen() {
   const narrow = useNarrow();
   const form = useAuthForm(narrow ? 'ring-cell' : 'ring-bell');
-  useEffect(() => {
-    preloadPhoneSounds(narrow ? ['flip-open', 'flip-close', 'ring-cell'] : ['tick', 'pickup', 'hangup', 'ring-bell']);
-  }, [narrow]);
   const prefs = usePhonePrefs();
+  // Fetch the sounds ahead of time, but only while Sound is on (and again when it is switched back on).
+  useEffect(() => {
+    if (prefs.sound) preloadPhoneSounds(narrow ? ['flip-open', 'flip-close', 'ring-cell'] : ['tick', 'pickup', 'hangup', 'ring-bell']);
+  }, [narrow, prefs.sound]);
   const { adding, current } = useApp((s) => ({ adding: s.addingAccount && !!s.me, current: s.me?.displayName }));
 
   return (
@@ -44,7 +45,14 @@ export function AuthScreen() {
         </button>
       </div>
       {adding && (
-        <button type="button" onClick={() => zz.cancelAddAccount()} className="desk-back">
+        <button
+          type="button"
+          // Back drops a sign-in that is still in flight, then returns to the current account. Too late once the new account is being activated.
+          onClick={() => {
+            if (zz.cancelAddAccount()) form.cancel();
+          }}
+          className="desk-back"
+        >
           ← Back to {current}
         </button>
       )}
