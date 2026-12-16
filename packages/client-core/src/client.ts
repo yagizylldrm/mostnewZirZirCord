@@ -119,6 +119,7 @@ export class ZirZirClient {
     // The user switched or signed in to another account while this was loading: its answer is not for the active one.
     if (this.api.activeAccountId !== accountId) return;
     await this.api.rememberUser(me);
+    if (this.api.activeAccountId !== accountId) return;
     this.set({ me, accounts: this.api.accounts() });
     await this.afterSignIn();
   }
@@ -181,9 +182,12 @@ export class ZirZirClient {
         await this.api.activate(r.user, { accessToken: r.accessToken, refreshToken: r.refreshToken });
       } catch (e) {
         // The previous account is already torn down and the credentials may be half switched (e.g. the device's
-        // secure storage refused the write): show the sign-in screen instead of an account that no longer matches them.
+        // secure storage refused the write): forget the new account (best effort), end its session, and show the
+        // sign-in screen instead of an account that no longer matches the credentials.
+        this.authEpoch++; // sign-ins still in flight are discarded too
+        await this.api.removeAccount(r.user.id).catch(() => {});
+        void this.api.revoke(r.refreshToken);
         this.resetToSignedOut();
-        this.set({ addingAccount: false });
         throw e;
       }
       this.set({ me: r.user, addingAccount: false, accounts: this.api.accounts() });
@@ -321,7 +325,7 @@ export class ZirZirClient {
     for (const sid of Object.keys(this.state.sessions)) this.onSessionGone(sid);
     this.socket?.disconnect();
     this.socket = null;
-    this.set({ ...this.emptyAccountState(), me: null, accounts: this.api.accounts() });
+    this.set({ ...this.emptyAccountState(), me: null, addingAccount: false, accounts: this.api.accounts() });
   }
 
   async refreshSidebar() {
