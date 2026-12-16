@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Synthesises the sign-in screen's phone sounds (no third-party audio) and
-// writes them as 16-bit mono WAVs to the web and mobile sound folders.
+// writes them as 16-bit mono WAVs to the web and mobile sound folders (the mobile app ships only the three it plays).
 //   node scripts/gen-phone-sounds.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -8,7 +8,14 @@ import { fileURLToPath } from 'node:url';
 
 const RATE = 44100;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = [join(root, 'apps/web/public/sounds'), join(root, 'apps/mobile/assets/sounds')];
+const MOBILE = new Set(['phone-flip-open', 'phone-flip-close', 'phone-ring-cell']);
+/** Nothing plays it. It is still synthesised: the noise generator is seeded once, so leaving it out would change the sounds made after it. */
+const NOT_SHIPPED = new Set(['phone-dial']);
+/** [folder, the sounds that go there (null = all)] */
+const OUT = [
+  [join(root, 'apps/web/public/sounds'), null],
+  [join(root, 'apps/mobile/assets/sounds'), MOBILE],
+];
 
 let seed = 7;
 const noise = () => {
@@ -181,8 +188,8 @@ const sounds = {
   'phone-ring-cell': ringCell(),
 };
 
-for (const dir of OUT) {
+for (const [dir, only] of OUT) {
   mkdirSync(dir, { recursive: true });
-  for (const [name, buf] of Object.entries(sounds)) writeFileSync(join(dir, `${name}.wav`), wav(buf));
+  for (const [name, buf] of Object.entries(sounds)) if (!NOT_SHIPPED.has(name) && (!only || only.has(name))) writeFileSync(join(dir, `${name}.wav`), wav(buf));
 }
-console.log(`wrote ${Object.keys(sounds).length} sounds to`, OUT.join(', '));
+console.log(`wrote sounds to`, OUT.map(([d]) => d).join(', '));
