@@ -57,7 +57,7 @@ AccessibilityInfo.isReduceMotionEnabled()
   .then((on) => {
     if (!reduceMotionSeen) setReduceMotion(on); // an event that arrived first is newer than this answer
   })
-  .catch(() => setReduceMotion(false));
+  .catch(() => {}); // keep the safe default; change events still update it
 AccessibilityInfo.addEventListener('reduceMotionChanged', (on) => {
   reduceMotionSeen = true;
   setReduceMotion(on);

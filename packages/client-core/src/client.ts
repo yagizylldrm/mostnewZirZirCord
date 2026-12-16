@@ -114,7 +114,10 @@ export class ZirZirClient {
 
   /** Loads the active account's profile and reconnects it. */
   private async loadCurrentAccount() {
+    const accountId = this.api.activeAccountId;
     const me = await this.api.me();
+    // The user switched or signed in to another account while this was loading: its answer is not for the active one.
+    if (this.api.activeAccountId !== accountId) return;
     await this.api.rememberUser(me);
     this.set({ me, accounts: this.api.accounts() });
     await this.afterSignIn();
@@ -144,14 +147,17 @@ export class ZirZirClient {
    * pressed Back (cancelAddAccount) while the request was in flight: the answer is then thrown away.
    */
   async guest(displayName: string) {
+    if (this.committingSignIn) return false; // another sign-in is taking over right now
     const epoch = this.authEpoch;
     return this.signIn(await this.api.guest(displayName), epoch);
   }
   async register(displayName: string, email: string, password: string) {
+    if (this.committingSignIn) return false;
     const epoch = this.authEpoch;
     return this.signIn(await this.api.register(displayName, email, password), epoch);
   }
   async login(email: string, password: string) {
+    if (this.committingSignIn) return false;
     const epoch = this.authEpoch;
     return this.signIn(await this.api.login(email, password), epoch);
   }
@@ -171,7 +177,15 @@ export class ZirZirClient {
     this.committingSignIn = true;
     try {
       if (this.state.me) await this.teardown();
-      await this.api.activate(r.user, { accessToken: r.accessToken, refreshToken: r.refreshToken });
+      try {
+        await this.api.activate(r.user, { accessToken: r.accessToken, refreshToken: r.refreshToken });
+      } catch (e) {
+        // The previous account is already torn down and the credentials may be half switched (e.g. the device's
+        // secure storage refused the write): show the sign-in screen instead of an account that no longer matches them.
+        this.resetToSignedOut();
+        this.set({ addingAccount: false });
+        throw e;
+      }
       this.set({ me: r.user, addingAccount: false, accounts: this.api.accounts() });
       this.authEpoch++;
       await this.afterSignIn();
@@ -205,10 +219,10 @@ export class ZirZirClient {
   }
   /**
    * Back from the add-account screen. A sign-in still in flight is discarded (its session is revoked).
-   * Returns false when it is too late: the new account is already being activated.
+   * Returns false when there is nothing to cancel or it is too late: the new account is already being activated.
    */
   cancelAddAccount() {
-    if (this.committingSignIn) return false;
+    if (this.committingSignIn || !this.state.addingAccount) return false;
     this.authEpoch++;
     this.set({ addingAccount: false });
     return true;

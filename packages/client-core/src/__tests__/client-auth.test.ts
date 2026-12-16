@@ -20,9 +20,17 @@ function signedInClient() {
     storage: { get: async (k) => store.get(k) ?? null, set: async (k, v) => void store.set(k, v), remove: async (k) => void store.delete(k) },
   });
   const accounts: string[] = [];
+  let active = 'alice';
   const api = c.api as unknown as Record<string, unknown>;
+  Object.defineProperty(api, 'activeAccountId', { get: () => active });
   const stubs = {
-    activate: vi.fn(async (u: { id: string }) => void accounts.push(u.id)),
+    activate: vi.fn(async (u: { id: string }) => {
+      active = u.id;
+      accounts.push(u.id);
+    }),
+    switchTo: vi.fn(async (id: string) => ((active = id), true)),
+    me: vi.fn(),
+    rememberUser: vi.fn(async () => {}),
     revoke: vi.fn(async () => {}),
     guest: vi.fn(),
     login: vi.fn(),
@@ -100,6 +108,40 @@ describe.each([
 });
 
 describe('two sign-ins at once', () => {
+  it('a sign-in that starts while another is taking over is refused without a request', async () => {
+    const { c, stubs } = signedInClient();
+    const activation = deferred<undefined>();
+    stubs.activate.mockReturnValue(activation.promise);
+    stubs.login.mockResolvedValue(tokens('bob'));
+    const first = c.login('b@example.com', 'secret-password');
+    await vi.waitFor(() => expect(stubs.activate).toHaveBeenCalledTimes(1));
+    expect(await c.login('c@example.com', 'secret-password')).toBe(false);
+    expect(await c.guest('carol-guest')).toBe(false);
+    expect(await c.register('carolc', 'c@example.com', 'secret-password')).toBe(false);
+    expect(stubs.login).toHaveBeenCalledTimes(1); // no second request was made
+    expect(stubs.guest).not.toHaveBeenCalled();
+    expect(stubs.register).not.toHaveBeenCalled();
+    activation.resolve(undefined);
+    expect(await first).toBe(true);
+  });
+
+  it('a slower sign-in whose answer arrives after the first one finished is discarded, not applied on top', async () => {
+    const { c, stubs, me } = signedInClient();
+    const r1 = deferred<AuthResponse>();
+    const r2 = deferred<AuthResponse>();
+    stubs.login.mockReturnValueOnce(r1.promise).mockReturnValueOnce(r2.promise);
+    c.beginAddAccount();
+    const first = c.login('b@example.com', 'secret-password');
+    const second = c.login('c@example.com', 'secret-password'); // both requests are in flight
+    r1.resolve(tokens('bob'));
+    expect(await first).toBe(true);
+    r2.resolve(tokens('carol'));
+    expect(await second).toBe(false);
+    expect(me()).toBe('bob');
+    expect(stubs.revoke).toHaveBeenCalledWith('refresh-carol');
+    expect(stubs.activate).toHaveBeenCalledTimes(1);
+  });
+
   it('only the first activates; the second is discarded and its session revoked', async () => {
     const { c, stubs, me } = signedInClient();
     const activation = deferred<undefined>();
@@ -108,22 +150,54 @@ describe('two sign-ins at once', () => {
     const first = c.login('b@example.com', 'secret-password');
     await vi.waitFor(() => expect(stubs.activate).toHaveBeenCalledTimes(1));
     expect(await c.login('c@example.com', 'secret-password')).toBe(false);
-    expect(stubs.revoke).toHaveBeenCalledWith('refresh-carol');
     expect(stubs.activate).toHaveBeenCalledTimes(1);
     activation.resolve(undefined);
     expect(await first).toBe(true);
     expect(me()).toBe('bob');
+    c.beginAddAccount();
     expect(c.cancelAddAccount()).toBe(true); // nothing is committing any more
   });
 });
 
+describe('when activating the new account fails', () => {
+  it('ends signed out with a clear state (no account on screen that does not match the credentials), and Back works', async () => {
+    const { c, stubs } = signedInClient();
+    stubs.activate.mockRejectedValue(new Error('secure storage refused the write'));
+    stubs.login.mockResolvedValue(tokens('bob'));
+    c.beginAddAccount();
+    await expect(c.login('b@example.com', 'secret-password')).rejects.toThrow('secure storage refused the write');
+    expect(c.state.me).toBeNull();
+    expect(c.state.addingAccount).toBe(false);
+    c.beginAddAccount();
+    expect(c.cancelAddAccount()).toBe(true); // the commit guard was released
+  });
+});
+
+describe('switching account while a sign-in activates another', () => {
+  it('a profile that finishes loading for the account that is no longer active is not shown', async () => {
+    const { c, stubs, me } = signedInClient();
+    const carolProfile = deferred<{ id: string }>();
+    stubs.me.mockReturnValue(carolProfile.promise);
+    stubs.login.mockResolvedValue(tokens('bob'));
+    const switching = c.switchAccount('carol'); // waits for carol's /me
+    await vi.waitFor(() => expect(stubs.me).toHaveBeenCalled());
+    expect(await c.login('b@example.com', 'secret-password')).toBe(true); // bob becomes the active account meanwhile
+    carolProfile.resolve(user('carol') as never);
+    await switching;
+    expect(me()).toBe('bob'); // the UI follows the account the credentials belong to
+  });
+});
+
 describe('first sign-in (nobody signed in)', () => {
-  it('signs in normally: nothing to cancel, and Back is not refused afterwards', async () => {
+  it('signs in normally, and nothing is left committing afterwards', async () => {
     const { c, stubs, me } = signedInClient();
     c.store.setState({ me: null } as never);
     stubs.login.mockResolvedValue(tokens('bob'));
     expect(await c.login('b@example.com', 'secret-password')).toBe(true);
     expect(me()).toBe('bob');
+    expect(c.cancelAddAccount()).toBe(false); // not adding: nothing to cancel
+    c.beginAddAccount();
+    expect(c.cancelAddAccount()).toBe(true);
   });
 
   it('a failed request leaves the account state alone and rejects', async () => {
