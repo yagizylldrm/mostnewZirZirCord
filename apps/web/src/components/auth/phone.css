@@ -1,7 +1,6 @@
-/* Sign-in screen: a phone on a desk at night. */
+/* Sign-in screen: an orange phone on the app's dark grey. */
 
 .phone-desk {
-  --felt: #12302a;
   --bakelite: #ff7a2f;
   --bakelite-dark: #d9581a;
   --bakelite-light: #ffa463;
@@ -23,12 +22,9 @@
   padding: 48px 20px;
   overflow: auto;
   color: var(--cream);
-  background-color: var(--felt);
-  /* one lamp above the phone, felt grain everywhere */
-  background-image:
-    radial-gradient(ellipse 60% 55% at 50% 38%, rgb(255 214 150 / 0.16), transparent 70%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E"),
-    radial-gradient(ellipse 120% 90% at 50% 40%, transparent 55%, rgb(0 0 0 / 0.45));
+  /* the app's own greys: main surface in the middle, rail colour at the edges */
+  background-color: var(--color-main);
+  background-image: radial-gradient(ellipse 90% 80% at 50% 40%, var(--color-main) 35%, var(--color-rail));
 }
 
 .desk-back {
