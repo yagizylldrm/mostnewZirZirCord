@@ -339,8 +339,8 @@ const st = StyleSheet.create({
   lcdText: { color: P.lcdInk, fontFamily: PIXEL },
   sideKeys: { marginTop: 'auto', alignSelf: 'stretch', gap: 10 },
   sideKey: {
-    height: 44,
-    borderRadius: 22,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: P.chrome,
     borderTopWidth: 1,
     borderTopColor: '#fff',

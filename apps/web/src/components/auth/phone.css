@@ -614,8 +614,8 @@
   width: 100%;
 }
 .flip__sidekey {
-  height: 44px; /* touch target: at least 44 CSS px */
-  border-radius: 22px;
+  height: 36px;
+  border-radius: 18px;
   font: 600 15px/1 var(--font-sans);
   color: var(--ink);
   background: linear-gradient(#f6f7f9, var(--chrome) 55%, #9aa0a8);
