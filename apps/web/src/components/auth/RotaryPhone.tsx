@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { IndexCard } from './IndexCard';
+import { playPhone } from './phoneSounds';
 import { type AuthForm, METHODS, type Method, methodName } from './useAuthForm';
 
 // Geometry, in SVG viewBox units (420 × 400).
@@ -51,7 +52,7 @@ const HANDSET =
   'M48 104C44 84 60 72 96 72L140 72C160 72 170 64 210 62C250 64 260 72 280 72L324 72C360 72 376 84 372 104C370 116 350 120 330 120L290 120C276 120 268 100 250 98L170 98C152 100 144 120 130 120L90 120C70 120 50 116 48 104Z';
 const BODY = 'M40 358Q40 382 64 382L356 382Q380 382 380 358L342 142Q336 112 306 112L114 112Q84 112 78 142Z';
 
-type Drag = { m: Method; last: number; turn: number; moved: number; reached: boolean };
+type Drag = { m: Method; last: number; turn: number; moved: number; reached: boolean; ticked: number };
 
 /** Desktop sign-in: dial a method on the rotary phone, lift the handset, fill in the card. */
 export function RotaryDesk({ form }: { form: AuthForm }) {
@@ -73,6 +74,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   const later = (fn: () => void, ms: number) => timers.current.push(window.setTimeout(fn, ms));
 
   function springBack(from: number) {
+    if (from > 8) playPhone('dial', 0.55);
     const secs = 0.3 + (from / 360) * 1.3;
     setTransition(`transform ${secs}s cubic-bezier(.25,.7,.3,1)`);
     setTurn(0);
@@ -108,7 +110,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     e.preventDefault();
     holeRefs.current[hole]?.focus({ preventScroll: true });
     svgRef.current?.setPointerCapture(e.pointerId);
-    drag.current = { m: hole, last: angleOf(e), turn: 0, moved: 0, reached: false };
+    drag.current = { m: hole, last: angleOf(e), turn: 0, moved: 0, reached: false, ticked: 0 };
     setTransition('none');
   }
 
@@ -123,6 +125,10 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     d.moved += Math.abs(delta);
     const max = maxTurn(HOLE[d.m]);
     d.turn = Math.max(0, Math.min(max, d.turn + delta));
+    // a ratchet tick every 30° the finger pulls the dial round
+    const notch = Math.floor(d.turn / 30);
+    if (notch > d.ticked) playPhone('tick', 0.5);
+    d.ticked = notch;
     setTurn(d.turn);
     if (!d.reached && d.turn >= max - 2) {
       d.reached = true;
@@ -157,11 +163,13 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   }
 
   function pickUp() {
+    playPhone('pickup');
     setOpen(true);
     later(() => firstField.current?.focus({ preventScroll: true }), reducedMotion() ? 0 : 420);
   }
 
   function hangUp() {
+    playPhone('hangup');
     setOpen(false);
     form.setError('');
     pickUpBtn.current?.focus({ preventScroll: true });
@@ -177,7 +185,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   const lifted = { transform: open ? 'translate(-34px,-84px) rotate(-13deg)' : 'none' };
 
   return (
-    <div className={open ? 'rotary-stage is-open' : 'rotary-stage'}>
+    <div className={`rotary-stage${open ? ' is-open' : ''}${form.connected ? ' is-ringing' : ''}`}>
       <div className="rotary-phone-col">
         <div className="rotary-phone">
           <svg

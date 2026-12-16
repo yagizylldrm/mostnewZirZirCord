@@ -2,10 +2,11 @@ import '@fontsource/courier-prime/400.css';
 import '@fontsource/courier-prime/700.css';
 import '@fontsource/vt323/400.css';
 import './auth/phone.css';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useApp, zz } from '../lib/zz';
 import { FlipPhone } from './auth/FlipPhone';
 import { RotaryDesk } from './auth/RotaryPhone';
+import { preloadPhoneSounds } from './auth/phoneSounds';
 import { useAuthForm } from './auth/useAuthForm';
 
 const NARROW = '(max-width: 639px)';
@@ -22,8 +23,11 @@ function useNarrow() {
 
 /** Sign-in screen: a rotary phone on wide screens, a flip phone on narrow ones. */
 export function AuthScreen() {
-  const form = useAuthForm();
   const narrow = useNarrow();
+  const form = useAuthForm(narrow ? 'ring-cell' : 'ring-bell');
+  useEffect(() => {
+    preloadPhoneSounds(narrow ? ['flip-open', 'flip-close', 'ring-cell'] : ['tick', 'dial', 'pickup', 'hangup', 'ring-bell']);
+  }, [narrow]);
   const { adding, current } = useApp((s) => ({ adding: s.addingAccount && !!s.me, current: s.me?.displayName }));
 
   return (

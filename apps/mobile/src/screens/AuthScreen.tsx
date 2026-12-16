@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FlipPhone, type Method } from '../components/FlipPhone';
+import { RING_MS, playPhone, setRinging } from '../phoneSounds';
 import { C, P } from '../theme';
 import { initClient, useApp, zz } from '../zz';
 
@@ -19,6 +20,7 @@ export function AuthScreen() {
   const [showServer, setShowServer] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [connected, setConnected] = useState(false);
   const { adding, current } = useApp((st) => ({ adding: st.addingAccount && !!st.me, current: st.me?.displayName }));
 
   function check(): string | null {
@@ -40,16 +42,22 @@ export function AuthScreen() {
     if (problem) return setError(problem);
     setBusy(true);
     setError('');
+    // Hold the app back until the phone has rung.
+    setRinging(true);
     try {
       if (server.replace(/\/$/, '') !== zz.api.baseUrl) await initClient(server.trim());
       if (method === 'guest') await zz.guest(name.trim());
       else if (method === 'login') await zz.login(email.trim(), password);
       else await zz.register(name.trim(), email.trim(), password);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
+      setRinging(false);
       setBusy(false);
+      setError(e instanceof Error ? e.message : String(e));
+      return;
     }
+    setConnected(true);
+    playPhone('ring-cell');
+    setTimeout(() => setRinging(false), RING_MS);
   };
 
   const nameField = {
@@ -106,16 +114,19 @@ export function AuthScreen() {
           method={method}
           open={open}
           busy={busy}
+          connected={connected}
           error={error}
           message={message}
           fields={fields}
           onPick={(m) => {
+            if (!open) playPhone('flip-open');
             setMethod(m);
             setError('');
             setOpen(true);
           }}
           onOk={submit}
           onEnd={() => {
+            playPhone('flip-close');
             setOpen(false);
             setError('');
           }}

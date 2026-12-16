@@ -64,7 +64,7 @@ export function IndexCard({ form: f, onHangUp, firstField }: { form: AuthForm; o
       </div>
       <div className="index-card__actions">
         <button type="submit" className="card-submit" disabled={f.busy}>
-          {f.busy ? 'Ringing…' : submitName[m]}
+          {f.connected ? 'Connected' : f.busy ? 'Calling…' : submitName[m]}
         </button>
         <button type="button" className="card-hangup" onClick={onHangUp}>
           Hang up

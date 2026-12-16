@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { playPhone } from './phoneSounds';
 import { type AuthForm, type Method, methodName, submitName } from './useAuthForm';
 
 const KEYS: Array<[string, string]> = [
@@ -35,12 +36,14 @@ export function FlipPhone({ form: f }: { form: AuthForm }) {
 
   function openWith(next: Method) {
     f.setMethod(next);
+    if (!open) playPhone('flip-open');
     setOpen(true);
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     window.setTimeout(() => firstField.current?.focus({ preventScroll: true }), reduce ? 0 : 560);
   }
 
   function close() {
+    playPhone('flip-close');
     setOpen(false);
     f.setError('');
     window.setTimeout(() => keyRefs.current[m]?.focus({ preventScroll: true }), 0);
@@ -54,7 +57,7 @@ export function FlipPhone({ form: f }: { form: AuthForm }) {
   });
 
   return (
-    <form className={open ? 'flip is-open' : 'flip'} onSubmit={f.submit} aria-label="Flip phone" noValidate>
+    <form className={`flip${open ? ' is-open' : ''}${f.connected ? ' is-ringing' : ''}`} onSubmit={f.submit} aria-label="Flip phone" noValidate>
       <div className="flip__body">
         {/* lower half: keypad */}
         <div className="flip__base" inert={!open}>
@@ -113,7 +116,7 @@ export function FlipPhone({ form: f }: { form: AuthForm }) {
                 <span>{clock}</span>
                 <span>▮▮▮</span>
               </div>
-              <p className="flip__title">{f.busy ? 'Calling…' : methodName[m]}</p>
+              <p className="flip__title">{f.connected ? 'Connected' : f.busy ? 'Calling…' : methodName[m]}</p>
               {m !== 'login' && (
                 <label className="flip__field">
                   <span>Name</span>

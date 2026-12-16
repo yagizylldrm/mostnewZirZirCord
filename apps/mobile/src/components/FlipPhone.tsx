@@ -42,6 +42,8 @@ type Props = {
   method: Method;
   open: boolean;
   busy: boolean;
+  /** Signed in: the phone rings before the app opens. */
+  connected: boolean;
   error: string;
   message: string;
   fields: Field[];
@@ -60,13 +62,28 @@ function useClock() {
 }
 
 /** An early-2000s flip phone: three keys on the lid open it, and the form lives on its inner screen. */
-export function FlipPhone({ method, open, busy, error, message, fields, onPick, onOk, onEnd }: Props) {
+export function FlipPhone({ method, open, busy, connected, error, message, fields, onPick, onOk, onEnd }: Props) {
   const v = useRef(new Animated.Value(open ? 1 : 0)).current;
   // Height runs on the JS driver (layout), the flip itself on the native one.
   const h = useRef(new Animated.Value(open ? H * 2 : H)).current;
   const [focused, setFocused] = useState<string | null>(null);
   const firstInput = useRef<ComponentRef<typeof TextInput>>(null);
   const clock = useClock();
+  const shake = useRef(new Animated.Value(0)).current;
+
+  // Ringing: the whole phone buzzes side to side.
+  useEffect(() => {
+    if (!connected) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(shake, { toValue: 1, duration: 50, useNativeDriver: true }),
+        Animated.timing(shake, { toValue: -1, duration: 100, useNativeDriver: true }),
+        Animated.timing(shake, { toValue: 0, duration: 50, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [connected, shake]);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,7 +112,12 @@ export function FlipPhone({ method, open, busy, error, message, fields, onPick, 
   };
   return (
     <Animated.View style={{ width: W, height: h }}>
-      <View style={{ flex: 1 }}>
+      <Animated.View
+        style={{
+          flex: 1,
+          transform: [{ rotate: shake.interpolate({ inputRange: [-1, 1], outputRange: ['-2.5deg', '2.5deg'] }) }],
+        }}
+      >
         {/* keypad half */}
         <View style={[st.shell, st.base]} pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}>
           <View style={st.hinge} />
@@ -170,7 +192,7 @@ export function FlipPhone({ method, open, busy, error, message, fields, onPick, 
               <Text style={st.statusText}>{clock}</Text>
               <Text style={st.statusText}>▮▮▮</Text>
             </View>
-            <Text style={st.title}>{busy ? 'Calling…' : methodName[method]}</Text>
+            <Text style={st.title}>{connected ? 'Connected' : busy ? 'Calling…' : methodName[method]}</Text>
             {fields.map((f, i) => {
               const on = focused === f.key;
               return (
@@ -201,7 +223,7 @@ export function FlipPhone({ method, open, busy, error, message, fields, onPick, 
             </View>
           </View>
         </Animated.View>
-      </View>
+      </Animated.View>
     </Animated.View>
   );
 }

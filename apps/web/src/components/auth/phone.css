@@ -664,6 +664,17 @@
   text-align: center;
 }
 
+/* signed in: the phone rings before the app opens */
+@keyframes phone-ring {
+  0%, 100% { transform: rotate(0); }
+  10%, 30%, 50%, 70%, 90% { transform: rotate(-2.2deg) translateY(-2px); }
+  20%, 40%, 60%, 80% { transform: rotate(2.2deg) translateY(-2px); }
+}
+.rotary-stage.is-ringing .rotary-phone,
+.flip.is-ringing .flip__body {
+  animation: phone-ring 0.5s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .phone-desk *,
   .phone-desk *::before,

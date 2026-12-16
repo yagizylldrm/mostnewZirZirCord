@@ -1,6 +1,7 @@
 import { nameProblem } from '@zirzircord/shared';
 import { type FormEvent, useState } from 'react';
 import { zz } from '../../lib/zz';
+import { type PhoneSound, RING_MS, playPhone, setRinging } from './phoneSounds';
 
 export type Method = 'guest' | 'login' | 'register';
 export const METHODS: Method[] = ['guest', 'login', 'register'];
@@ -15,13 +16,15 @@ export const submitName: Record<Method, string> = {
 };
 
 /** Form state + submit for the sign-in screen; both phones share it. */
-export function useAuthForm() {
+export function useAuthForm(ring: PhoneSound) {
   const [method, setMethod] = useState<Method>('guest');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** Signed in; the phone is ringing before the app opens. */
+  const [connected, setConnected] = useState(false);
 
   /** Catches empty or short fields here, so the error shows on the card / screen instead of a browser bubble. */
   function check(): string | null {
@@ -44,15 +47,21 @@ export function useAuthForm() {
     if (problem) return setError(problem);
     setBusy(true);
     setError('');
+    // Hold the app back until the phone has rung.
+    setRinging(true);
     try {
       if (method === 'guest') await zz.guest(name.trim());
       else if (method === 'login') await zz.login(email, password);
       else await zz.register(name.trim(), email, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
+      setRinging(false);
       setBusy(false);
+      setError(err instanceof Error ? err.message : String(err));
+      return;
     }
+    setConnected(true);
+    playPhone(ring, 0.7);
+    window.setTimeout(() => setRinging(false), RING_MS);
   }
 
   return {
@@ -68,6 +77,7 @@ export function useAuthForm() {
     password,
     setPassword,
     busy,
+    connected,
     error,
     setError,
     submit,

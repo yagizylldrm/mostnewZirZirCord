@@ -7,6 +7,7 @@ import { CallBubble } from './src/components/CallBubble';
 import { ActionSheetHost, Toasts } from './src/components/ui';
 import { registerPush, startPushHandling } from './src/push';
 import { startSystemBubble } from './src/systemBubble';
+import { useRinging } from './src/phoneSounds';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SessionScreen } from './src/screens/SessionScreen';
@@ -20,6 +21,8 @@ function Root() {
     adding: s.addingAccount,
     active: s.activeSessionId && s.sessions[s.activeSessionId] ? s.activeSessionId : null,
   }));
+  // After signing in, the flip phone rings for a moment before the app opens.
+  const ringing = useRinging();
 
   // Push: ask once after signing in (Android 13+ prompts), register this phone, handle taps.
   useEffect(() => {
@@ -42,7 +45,7 @@ function Root() {
   }, [!!me]);
 
   if (!ready) return <Loading />;
-  if (!me || adding) return <AuthScreen />;
+  if (!me || adding || ringing) return <AuthScreen />;
   return active ? <SessionScreen key={active} sessionId={active} /> : <HomeScreen />;
 }
 
