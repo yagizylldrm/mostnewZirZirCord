@@ -27,7 +27,49 @@ function load(name: PhoneSound) {
   return b;
 }
 
+// ---------------------------------------------------------------- prefs
+
+/** Login-screen switches, kept on this device: frequent visitors can silence or skip the show. */
+export type PhonePrefs = { sound: boolean; motion: boolean };
+const PREFS_KEY = 'zz.loginPhone';
+let prefs: PhonePrefs = (() => {
+  try {
+    return { sound: true, motion: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') };
+  } catch {
+    return { sound: true, motion: true };
+  }
+})();
+const prefListeners = new Set<() => void>();
+export function getPhonePrefs() {
+  return prefs;
+}
+export function setPhonePrefs(patch: Partial<PhonePrefs>) {
+  prefs = { ...prefs, ...patch };
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* private mode: keep for this visit */
+  }
+  for (const l of prefListeners) l();
+}
+export function usePhonePrefs() {
+  return useSyncExternalStore(
+    (cb) => {
+      prefListeners.add(cb);
+      return () => prefListeners.delete(cb);
+    },
+    () => prefs,
+  );
+}
+/** Skip animations: the user's switch, or the system's reduced-motion setting. */
+export function phoneStill() {
+  return !prefs.motion || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+// ---------------------------------------------------------------- playback
+
 export function playPhone(name: PhoneSound, volume = 0.6) {
+  if (!prefs.sound) return;
   const c = audio();
   if (!c) return;
   if (c.state === 'suspended') void c.resume();

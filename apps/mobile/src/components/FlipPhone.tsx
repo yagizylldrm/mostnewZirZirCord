@@ -44,6 +44,8 @@ type Props = {
   busy: boolean;
   /** Signed in: the phone rings before the app opens. */
   connected: boolean;
+  /** Animations switched off: open, close and ring without motion. */
+  still: boolean;
   error: string;
   message: string;
   fields: Field[];
@@ -62,7 +64,7 @@ function useClock() {
 }
 
 /** An early-2000s flip phone: three keys on the lid open it, and the form lives on its inner screen. */
-export function FlipPhone({ method, open, busy, connected, error, message, fields, onPick, onOk, onEnd }: Props) {
+export function FlipPhone({ method, open, busy, connected, still, error, message, fields, onPick, onOk, onEnd }: Props) {
   const v = useRef(new Animated.Value(open ? 1 : 0)).current;
   // Height runs on the JS driver (layout), the flip itself on the native one.
   const h = useRef(new Animated.Value(open ? H * 2 : H)).current;
@@ -73,7 +75,7 @@ export function FlipPhone({ method, open, busy, connected, error, message, field
 
   // Ringing: the whole phone buzzes side to side.
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || still) return;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(shake, { toValue: 1, duration: 50, useNativeDriver: true }),
@@ -83,13 +85,13 @@ export function FlipPhone({ method, open, busy, connected, error, message, field
     );
     loop.start();
     return () => loop.stop();
-  }, [connected, shake]);
+  }, [connected, shake, still]);
 
   useEffect(() => {
     let cancelled = false;
     AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
       if (cancelled) return;
-      const timing = { duration: reduce ? 0 : 620, easing: Easing.bezier(0.3, 0.8, 0.25, 1) };
+      const timing = { duration: reduce || still ? 0 : 620, easing: Easing.bezier(0.3, 0.8, 0.25, 1) };
       Animated.timing(h, { ...timing, toValue: open ? H * 2 : H, useNativeDriver: false }).start();
       Animated.timing(v, { ...timing, toValue: open ? 1 : 0, useNativeDriver: true }).start(({ finished }) => {
         if (finished && open) firstInput.current?.focus();
@@ -98,7 +100,7 @@ export function FlipPhone({ method, open, busy, connected, error, message, field
     return () => {
       cancelled = true;
     };
-  }, [open, v, h]);
+  }, [open, v, h, still]);
 
   // The lid turns about the hinge in two halves: the outside face folds away,
   // then the screen face swings up into place.

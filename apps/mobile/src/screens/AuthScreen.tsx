@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FlipPhone, type Method } from '../components/FlipPhone';
-import { RING_MS, playPhone, setRinging } from '../phoneSounds';
+import { RING_MS, getPhonePrefs, playPhone, setPhonePrefs, setRinging, usePhonePrefs } from '../phoneSounds';
 import { C, P } from '../theme';
 import { initClient, useApp, zz } from '../zz';
 
@@ -21,6 +21,7 @@ export function AuthScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [connected, setConnected] = useState(false);
+  const prefs = usePhonePrefs();
   const { adding, current } = useApp((st) => ({ adding: st.addingAccount && !!st.me, current: st.me?.displayName }));
 
   function check(): string | null {
@@ -55,6 +56,8 @@ export function AuthScreen() {
       setError(e instanceof Error ? e.message : String(e));
       return;
     }
+    // Animations off: straight into the app, no ring.
+    if (!getPhonePrefs().motion) return setRinging(false);
     setConnected(true);
     playPhone('ring-cell');
     setTimeout(() => setRinging(false), RING_MS);
@@ -105,6 +108,30 @@ export function AuthScreen() {
         contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, paddingTop: insets.top + 20, paddingBottom: insets.bottom + 20 }}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={{ alignSelf: 'flex-end', flexDirection: 'row', gap: 6, marginBottom: 12 }} accessibilityRole="toolbar" accessibilityLabel="Login screen effects">
+          {(
+            [
+              ['sound', 'Sound'],
+              ['motion', 'Animations'],
+            ] as const
+          ).map(([key, label]) => {
+            const on = prefs[key];
+            return (
+              <Pressable
+                key={key}
+                onPress={() => setPhonePrefs({ [key]: !on })}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: on }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingHorizontal: 8, opacity: on ? 0.9 : 0.6 }}
+              >
+                <View style={{ width: 26, height: 14, borderRadius: 7, backgroundColor: on ? P.bakelite : 'rgba(255,255,255,0.18)', padding: 2, alignItems: on ? 'flex-end' : 'flex-start' }}>
+                  <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: P.cream }} />
+                </View>
+                <Text style={{ color: P.cream, fontFamily: TYPED, fontSize: 13 }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
         {adding && (
           <Pressable onPress={() => zz.cancelAddAccount()} style={{ alignSelf: 'flex-start', marginBottom: 12 }} accessibilityRole="button">
             <Text style={{ color: P.cream, fontFamily: TYPED, fontSize: 15 }}>‹ Back to {current}</Text>
@@ -115,6 +142,7 @@ export function AuthScreen() {
           open={open}
           busy={busy}
           connected={connected}
+          still={!prefs.motion}
           error={error}
           message={message}
           fields={fields}

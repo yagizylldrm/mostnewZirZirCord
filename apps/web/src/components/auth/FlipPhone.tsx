@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { playPhone } from './phoneSounds';
+import { phoneStill, playPhone } from './phoneSounds';
 import { type AuthForm, type Method, methodName, submitName } from './useAuthForm';
 
 const KEYS: Array<[string, string]> = [
@@ -38,8 +38,7 @@ export function FlipPhone({ form: f }: { form: AuthForm }) {
     f.setMethod(next);
     if (!open) playPhone('flip-open');
     setOpen(true);
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.setTimeout(() => firstField.current?.focus({ preventScroll: true }), reduce ? 0 : 560);
+    window.setTimeout(() => firstField.current?.focus({ preventScroll: true }), phoneStill() ? 0 : 560);
   }
 
   function close() {

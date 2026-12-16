@@ -1,7 +1,7 @@
 import { nameProblem } from '@zirzircord/shared';
 import { type FormEvent, useState } from 'react';
 import { zz } from '../../lib/zz';
-import { type PhoneSound, RING_MS, playPhone, setRinging } from './phoneSounds';
+import { type PhoneSound, RING_MS, phoneStill, playPhone, setRinging } from './phoneSounds';
 
 export type Method = 'guest' | 'login' | 'register';
 export const METHODS: Method[] = ['guest', 'login', 'register'];
@@ -59,6 +59,8 @@ export function useAuthForm(ring: PhoneSound) {
       setError(err instanceof Error ? err.message : String(err));
       return;
     }
+    // Animations off: straight into the app, no ring.
+    if (phoneStill()) return setRinging(false);
     setConnected(true);
     playPhone(ring, 0.7);
     window.setTimeout(() => setRinging(false), RING_MS);

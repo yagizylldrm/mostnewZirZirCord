@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { IndexCard } from './IndexCard';
-import { playPhone } from './phoneSounds';
+import { phoneStill, playPhone } from './phoneSounds';
 import { type AuthForm, METHODS, type Method, methodName } from './useAuthForm';
 
 // Geometry, in SVG viewBox units (420 × 400).
@@ -22,7 +22,6 @@ const LETTER: Record<Method, string> = { guest: 'G', login: 'L', register: 'R' }
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const pt = (deg: number, r: number): [number, number] => [CX + r * Math.cos(rad(deg)), CY + r * Math.sin(rad(deg))];
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Coiled cord from the handset's left end, curling down past the body and tucking in behind it. */
 function cordPath() {
@@ -100,7 +99,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   /** Plays a full dial of method `next`: round to the stop, select, spring back. */
   function dial(next: Method) {
     if (spinning.current || drag.current) return;
-    if (reducedMotion()) return form.setMethod(next);
+    if (phoneStill()) return form.setMethod(next);
     spinning.current = true;
     const to = maxTurn(HOLE[next]);
     setWheel(to, `transform ${0.18 + to / 700}s cubic-bezier(.4,0,.7,.2)`);
@@ -179,7 +178,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
   function pickUp() {
     playPhone('pickup');
     setOpen(true);
-    later(() => firstField.current?.focus({ preventScroll: true }), reducedMotion() ? 0 : 420);
+    later(() => firstField.current?.focus({ preventScroll: true }), phoneStill() ? 0 : 420);
   }
 
   function hangUp() {

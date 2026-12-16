@@ -42,6 +42,61 @@
   background: rgb(255 255 255 / 0.06);
 }
 
+/* sound / animation switches, top right */
+.desk-switches {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  display: flex;
+  gap: 6px;
+}
+.desk-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font: 400 14px/1 var(--typed);
+  color: var(--cream);
+  opacity: 0.6;
+}
+.desk-switch:hover,
+.desk-switch[aria-pressed='true'] {
+  opacity: 0.9;
+}
+.desk-switch:hover {
+  background: rgb(255 255 255 / 0.06);
+}
+.desk-switch:focus-visible {
+  outline: 2px dashed var(--cream);
+  outline-offset: 2px;
+}
+.desk-switch__track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.18);
+  transition: background 0.15s;
+}
+.desk-switch__track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--cream);
+  transition: transform 0.15s;
+}
+.desk-switch[aria-pressed='true'] .desk-switch__track {
+  background: var(--bakelite);
+}
+.desk-switch[aria-pressed='true'] .desk-switch__track::after {
+  transform: translateX(12px);
+}
+
 /* ------------------------------------------------------------------ rotary */
 
 .rotary-stage {
@@ -675,6 +730,18 @@
   animation: phone-ring 0.5s linear infinite;
 }
 
+/* Animations switched off on the login screen: same as the system's reduced-motion setting. */
+.phone-desk.is-still *,
+.phone-desk.is-still *::before,
+.phone-desk.is-still *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  animation: none !important;
+}
+.phone-desk.is-still .desk-switch__track,
+.phone-desk.is-still .desk-switch__track::after {
+  transition-duration: 0.15s !important;
+}
 @media (prefers-reduced-motion: reduce) {
   .phone-desk *,
   .phone-desk *::before,

@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { type AudioPlayer, createAudioPlayer } from 'expo-audio';
 import { useSyncExternalStore } from 'react';
 
@@ -11,7 +12,39 @@ export type PhoneSound = keyof typeof FILES;
 
 const players = new Map<PhoneSound, AudioPlayer>();
 
+/** Login-screen switches, kept on this device: frequent visitors can silence or skip the show. */
+export type PhonePrefs = { sound: boolean; motion: boolean };
+const PREFS_KEY = 'zz.loginPhone';
+let prefs: PhonePrefs = { sound: true, motion: true };
+const prefListeners = new Set<() => void>();
+AsyncStorage.getItem(PREFS_KEY)
+  .then((v) => {
+    if (v) {
+      prefs = { ...prefs, ...JSON.parse(v) };
+      for (const l of prefListeners) l();
+    }
+  })
+  .catch(() => {});
+export function getPhonePrefs() {
+  return prefs;
+}
+export function setPhonePrefs(patch: Partial<PhonePrefs>) {
+  prefs = { ...prefs, ...patch };
+  AsyncStorage.setItem(PREFS_KEY, JSON.stringify(prefs)).catch(() => {});
+  for (const l of prefListeners) l();
+}
+export function usePhonePrefs() {
+  return useSyncExternalStore(
+    (cb) => {
+      prefListeners.add(cb);
+      return () => prefListeners.delete(cb);
+    },
+    () => prefs,
+  );
+}
+
 export function playPhone(name: PhoneSound, volume = 0.7) {
+  if (!prefs.sound) return;
   try {
     let p = players.get(name);
     if (!p) {
