@@ -164,12 +164,12 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
     }
   }
 
-  function onHoleKey(e: KeyboardEvent<SVGCircleElement>) {
-    const i = METHODS.indexOf(m);
+  function onHoleKey(e: KeyboardEvent<SVGCircleElement>, hole: Method) {
+    const i = METHODS.indexOf(hole);
     let next: Method | null = null;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = METHODS[(i + 1) % 3];
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = METHODS[(i + 2) % 3];
-    else if (e.key === 'Enter' || e.key === ' ') next = m;
+    else if (e.key === 'Enter' || e.key === ' ') next = hole;
     if (!next) return;
     e.preventDefault();
     holeRefs.current[next]?.focus();
@@ -309,7 +309,7 @@ export function RotaryDesk({ form }: { form: AuthForm }) {
                       aria-label={methodName[k]}
                       tabIndex={k === m ? 0 : -1}
                       onPointerDown={(e) => onHoleDown(e, k)}
-                      onKeyDown={onHoleKey}
+                      onKeyDown={(e) => onHoleKey(e, k)}
                     />
                   );
                 })}
