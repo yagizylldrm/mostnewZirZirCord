@@ -209,6 +209,46 @@ export function myActor(view: SessionView | undefined, meId: string | null | und
   return { role: view?.myRole ?? null, roleIds: (meId && view?.members[meId]?.roleIds) || [], roles: view?.roles ?? [] };
 }
 
+export interface MemberGroup {
+  key: string;
+  title: string;
+  /** Role colour for the heading (custom roles only). */
+  color: string | null;
+  present: boolean;
+  members: MemberDTO[];
+}
+
+/**
+ * Member list sections: people who are here, grouped by their top role (Owner, Moderators,
+ * then custom roles from highest to lowest, then everyone else), followed by one "Away" group.
+ * Inside a group, people keep the presence order (longest here first).
+ */
+export function memberGroups(view: SessionView): MemberGroup[] {
+  const order = new Map(view.presence.present.map((p, i) => [p.userId, i]));
+  const members = listedMembers(view);
+  const roles = [...(view.roles ?? [])].sort((a, b) => b.position - a.position);
+  const groups = new Map<string, MemberGroup>();
+  const add = (key: string, title: string, color: string | null, m: MemberDTO) => {
+    if (!groups.has(key)) groups.set(key, { key, title, color, present: true, members: [] });
+    groups.get(key)!.members.push(m);
+  };
+  const online = members.filter((m) => order.has(m.user.id)).sort((a, b) => order.get(a.user.id)! - order.get(b.user.id)!);
+  for (const m of online) {
+    if (m.role === 'OWNER') add('owner', 'Owner', null, m);
+    else if (m.role === 'MOD') add('mod', 'Moderators', null, m);
+    else {
+      const top = roles.find((r) => m.roleIds?.includes(r.id));
+      if (top) add(`role:${top.id}`, top.name, top.color ?? null, m);
+      else add('here', roles.length ? 'Members' : 'Here now', null, m);
+    }
+  }
+  const rank = (k: string) => (k === 'owner' ? -2 : k === 'mod' ? -1 : k === 'here' ? 1e9 : roles.findIndex((r) => `role:${r.id}` === k));
+  const out = [...groups.values()].sort((a, b) => rank(a.key) - rank(b.key));
+  const away = members.filter((m) => !order.has(m.user.id));
+  if (away.length) out.push({ key: 'away', title: 'Away', color: null, present: false, members: away });
+  return out;
+}
+
 /** Name colour from the member's highest coloured role (null = default colour). */
 export function memberColor(view: SessionView | undefined, userId: string | null | undefined): string | null {
   if (!view || !userId) return null;

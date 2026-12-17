@@ -1,5 +1,6 @@
 import { Component, type ReactNode, useEffect } from 'react';
 import { AuthScreen } from './components/AuthScreen';
+import { useRinging } from './components/auth/phoneSounds';
 import { ScreenPicker } from './components/ScreenPicker';
 import { Shell } from './components/Shell';
 import { Logo, Toasts } from './components/ui';
@@ -122,6 +123,8 @@ export function App() {
 
 function AppInner() {
   const { ready, me, adding } = useApp((s) => ({ ready: s.ready, me: s.me, adding: s.addingAccount }));
+  // After signing in, the sign-in phone rings for a moment before the app opens.
+  const ringing = useRinging();
   usePushToTalk();
   useShortcuts();
   useJoinLinks(!!me);
@@ -137,7 +140,7 @@ function AppInner() {
             Loading ZirZirCord…
           </div>
         </div>
-      ) : me && !adding ? (
+      ) : me && !adding && !ringing ? (
         <Shell />
       ) : (
         <AuthScreen />

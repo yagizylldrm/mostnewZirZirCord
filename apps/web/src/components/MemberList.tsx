@@ -1,4 +1,5 @@
-import { listedMembers, memberName, memberColor } from '@zirzircord/client-core';
+import { memberGroups, memberName, memberColor } from '@zirzircord/client-core';
+import type { MemberDTO } from '@zirzircord/shared';
 import { Clock, Crown, MicOff } from 'lucide-react';
 import { ui, useApp } from '../lib/zz';
 import { Avatar, RoleBadge, cx, BotBadge } from './ui';
@@ -6,13 +7,9 @@ import { Avatar, RoleBadge, cx, BotBadge } from './ui';
 export function MemberList() {
   const view = useApp((s) => s.sessions[s.activeSessionId!]);
   if (!view) return null;
-  const order = new Map(view.presence.present.map((p, i) => [p.userId, i]));
-  const online = listedMembers(view)
-    .filter((m) => order.has(m.user.id))
-    .sort((a, b) => order.get(a.user.id)! - order.get(b.user.id)!);
-  const offline = listedMembers(view).filter((m) => !order.has(m.user.id));
+  const groups = memberGroups(view);
 
-  const row = (m: (typeof online)[number], present: boolean) => {
+  const row = (m: MemberDTO, present: boolean) => {
     const isHost = view.presence.hostId === m.user.id;
     return (
       <button
@@ -45,14 +42,17 @@ export function MemberList() {
 
   return (
     <aside className="h-full w-60 overflow-y-auto bg-side px-2 py-4">
-      <h3 className="px-2 pb-1 text-xs font-bold tracking-wide text-muted uppercase">Here now — {online.length}</h3>
-      {online.map((m) => row(m, true))}
-      {offline.length > 0 && (
-        <>
-          <h3 className="px-2 pt-4 pb-1 text-xs font-bold tracking-wide text-muted uppercase">Away — {offline.length}</h3>
-          {offline.map((m) => row(m, false))}
-        </>
-      )}
+      {groups.map((g, i) => (
+        <section key={g.key} aria-label={g.title}>
+          <h3 className={cx('flex items-center gap-1.5 px-2 pb-1 text-xs font-bold tracking-wide text-muted uppercase', i > 0 && 'pt-4')}>
+            {g.color && <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: g.color }} aria-hidden />}
+            <span className="truncate">
+              {g.title} — {g.members.length}
+            </span>
+          </h3>
+          {g.members.map((m) => row(m, g.present))}
+        </section>
+      ))}
     </aside>
   );
 }

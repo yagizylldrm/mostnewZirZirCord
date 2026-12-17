@@ -381,6 +381,11 @@ export class ApiClient {
     await this.persist();
   }
 
+  /** Ends a session that was created but never activated here (a sign-in the user cancelled). Best effort. */
+  async revoke(refreshToken: string) {
+    await this.request('POST', '/auth/logout', { refreshToken }).catch(() => {});
+  }
+
   async logout() {
     const rt = this.tokens?.refreshToken;
     // This device shouldn't get pushes for an account that left it.
