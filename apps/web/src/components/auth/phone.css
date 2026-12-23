@@ -42,6 +42,46 @@
   background: rgb(255 255 255 / 0.06);
 }
 
+/* installers for the other apps, under the phone (web only) */
+.phone-desk:has(.desk-downloads) {
+  grid-template-rows: 1fr auto;
+}
+.desk-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding-top: 32px;
+  font: 400 14px/1 var(--typed);
+  color: var(--cream);
+}
+.desk-downloads__title,
+.desk-downloads__all {
+  opacity: 0.7;
+}
+.desk-downloads__all {
+  text-decoration: underline;
+  padding: 8px 4px;
+}
+.desk-download {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgb(243 230 200 / 0.25);
+}
+.desk-download:hover {
+  background: rgb(255 255 255 / 0.06);
+}
+.desk-download.is-mine {
+  border-color: var(--bakelite);
+  color: var(--bakelite-light);
+}
+.desk-download:focus-visible,
+.desk-downloads__all:focus-visible {
+  outline: 2px dashed var(--cream);
+  outline-offset: 2px;
+}
+
 /* sound / animation switches, top right */
 .desk-switches {
   position: absolute;

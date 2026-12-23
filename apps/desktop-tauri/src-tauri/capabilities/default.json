@@ -9,7 +9,14 @@
     "core:default",
     "opener:allow-open-url",
     "notification:default",
-    "deep-link:default"
+    "deep-link:default",
+    "allow-set-badge",
+    "allow-set-ptt-key",
+    "allow-app-info",
+    "allow-set-auto-update",
+    "allow-check-update",
+    "allow-install-update",
+    "allow-restart-app"
   ],
   "remote": {
     "urls": [

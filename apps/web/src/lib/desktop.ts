@@ -8,6 +8,19 @@ export interface ScreenSource {
   isScreen: boolean;
 }
 
+export type UpdateStatus =
+  | { state: 'upToDate' | 'busy' }
+  // available: not installed yet. manual: the app can't update itself (Flatpak). installed: restart to finish.
+  | { state: 'available' | 'manual' | 'installed'; version: string };
+
+export interface DesktopUpdates {
+  info(): Promise<{ version: string; autoUpdate: boolean }>;
+  setAuto(enabled: boolean): Promise<void>;
+  check(): Promise<UpdateStatus>;
+  install(): Promise<UpdateStatus>;
+  restart(): Promise<void>;
+}
+
 export interface DesktopBridge {
   platform: string;
   apiUrl?: string;
@@ -18,6 +31,8 @@ export interface DesktopBridge {
   onPtt(cb: (pressed: boolean) => void): () => void;
   onDeepLink(cb: (code: string) => void): () => void;
   setBadge(count: number): void;
+  /** App updates (Tauri). */
+  updates?: DesktopUpdates;
   /** Native notifications (Tauri). Without it the web Notification API is used. */
   notifications?: {
     permission(): Promise<'granted' | 'denied' | 'default'>;
@@ -61,6 +76,13 @@ function createTauriBridge(t: TauriGlobal): DesktopBridge {
     onPtt: (cb) => on<boolean>('ptt', cb),
     onDeepLink: (cb) => on<string>('deep-link', cb),
     setBadge: (count) => call('set_badge', { count: Math.max(0, Math.floor(count)) }),
+    updates: {
+      info: () => t.core.invoke('app_info') as Promise<{ version: string; autoUpdate: boolean }>,
+      setAuto: async (enabled) => void (await t.core.invoke('set_auto_update', { enabled })),
+      check: () => t.core.invoke('check_update') as Promise<UpdateStatus>,
+      install: () => t.core.invoke('install_update') as Promise<UpdateStatus>,
+      restart: async () => void (await t.core.invoke('restart_app')),
+    },
     notifications: {
       permission: async () => {
         const granted = await t.core.invoke('plugin:notification|is_permission_granted').catch(() => null);
