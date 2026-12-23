@@ -2,6 +2,8 @@
 //! single instance, `zirzircord://join/<code>` deep links, unread badge and global push-to-talk.
 //! Screen sharing is intentionally not handled here yet (see docs in the plan).
 
+mod updates;
+
 use std::str::FromStr;
 use std::sync::Mutex;
 
@@ -10,8 +12,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri::webview::{PermissionKind, PermissionResponse};
-#[cfg(not(dev))]
-use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
 const MAIN: &str = "main";
@@ -23,7 +23,6 @@ const SCHEME: &str = "zirzircord";
 const UI_PORT: u16 = 14320;
 
 /// True when running inside a Flatpak sandbox (it sets FLATPAK_ID).
-#[allow(dead_code)]
 fn in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some()
 }
@@ -126,38 +125,6 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Checks GitHub Releases for a newer signed build and installs it; it takes effect on the
-/// next launch (Windows' passive installer restarts the app itself). Release builds only.
-///
-/// Flatpak installs are read-only and the bundle has no Flatpak remote to update from, so
-/// there we only tell the user a new version exists and how to install it.
-#[cfg(not(dev))]
-fn check_for_update(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let Ok(updater) = app.updater() else { return };
-        let Ok(Some(update)) = updater.check().await else { return };
-        if in_flatpak() {
-            notify_flatpak_update(&app, &update.version);
-        } else {
-            let _ = update.download_and_install(|_, _| {}, || {}).await;
-        }
-    });
-}
-
-#[cfg(not(dev))]
-fn notify_flatpak_update(app: &AppHandle, version: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app
-        .notification()
-        .builder()
-        .title(format!("ZirZirCord {version} is available"))
-        .body(
-            "Download ZirZirCord.flatpak from the GitHub releases page, then run \
-             `flatpak install --user --reinstall ZirZirCord.flatpak`.",
-        )
-        .show();
-}
-
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open ZirZirCord", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -216,7 +183,17 @@ pub fn run() {
                 .build(),
         )
         .manage(Ptt::default())
-        .invoke_handler(tauri::generate_handler![set_badge, set_ptt_key])
+        .manage(updates::Updates::default())
+        // Every command also needs its name in build.rs and an allow- permission in the capability.
+        .invoke_handler(tauri::generate_handler![
+            set_badge,
+            set_ptt_key,
+            updates::app_info,
+            updates::set_auto_update,
+            updates::check_update,
+            updates::install_update,
+            updates::restart_app
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -241,7 +218,7 @@ pub fn run() {
 
             create_main_window(&handle)?;
             #[cfg(not(dev))]
-            check_for_update(handle.clone());
+            updates::check_on_startup(handle.clone());
             // A missing tray (no StatusNotifier host / appindicator lib) must not stop the app.
             if let Err(e) = setup_tray(&handle) {
                 eprintln!("tray unavailable: {e}");

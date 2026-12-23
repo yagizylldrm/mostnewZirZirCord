@@ -3,7 +3,9 @@ import '@fontsource/courier-prime/700.css';
 import '@fontsource/vt323/400.css';
 import './auth/phone.css';
 import { useEffect, useSyncExternalStore } from 'react';
+import { desktop } from '../lib/desktop';
 import { useApp, zz } from '../lib/zz';
+import { Downloads } from './auth/Downloads';
 import { FlipPhone } from './auth/FlipPhone';
 import { RotaryDesk } from './auth/RotaryPhone';
 import { preloadPhoneSounds, setPhonePrefs, usePhonePrefs } from './auth/phoneSounds';
@@ -59,6 +61,7 @@ export function AuthScreen() {
       )}
       <h1 className="sr-only">Sign in to ZirZirCord</h1>
       {narrow ? <FlipPhone form={form} /> : <RotaryDesk form={form} />}
+      {!desktop && <Downloads />}
     </main>
   );
 }

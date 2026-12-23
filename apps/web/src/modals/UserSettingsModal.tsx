@@ -6,15 +6,16 @@ import { Play } from 'lucide-react';
 import { useStore } from 'zustand';
 import { ImageCropper } from '../components/ImageCropper';
 import { BotSettings } from './BotSettings';
+import { UpdateSettings } from './UpdateSettings';
 import { Avatar, Banner, Button, Field, Modal, Toggle, ToggleRow, cx, inputCls } from '../components/ui';
 import { sounds } from '../lib/sounds';
 import { copyText } from '../lib/format';
 import { desktop } from '../lib/desktop';
 import { call, closeModal, openModal, ui, useApp, useCall, useUi, zz } from '../lib/zz';
 
-type Tab = 'profile' | 'account' | 'voice' | 'keybinds' | 'sounds' | 'bots';
+type Tab = 'profile' | 'account' | 'voice' | 'keybinds' | 'sounds' | 'bots' | 'updates';
 
-const TABS: Tab[] = ['profile', 'account', 'voice', 'keybinds', 'sounds', 'bots'];
+const TABS: Tab[] = ['profile', 'account', 'voice', 'keybinds', 'sounds', 'bots', 'updates'];
 
 export function UserSettingsModal({ initialTab }: { initialTab?: string }) {
   const [tab, setTab] = useState<Tab>(TABS.includes(initialTab as Tab) ? (initialTab as Tab) : 'profile');
@@ -30,6 +31,7 @@ export function UserSettingsModal({ initialTab }: { initialTab?: string }) {
               ['keybinds', 'Keybinds'],
               ['bots', 'Bots'],
               ['sounds', 'Sounds'],
+              ...(desktop?.updates ? [['updates', 'Updates']] : []),
             ] as [Tab, string][]
           ).map(([t, l]) => (
             <button
@@ -48,6 +50,7 @@ export function UserSettingsModal({ initialTab }: { initialTab?: string }) {
           {tab === 'keybinds' && <KeybindSettings />}
           {tab === 'bots' && <BotSettings />}
           {tab === 'sounds' && <SoundSettings />}
+          {tab === 'updates' && desktop?.updates && <UpdateSettings updates={desktop.updates} />}
         </div>
       </div>
     </Modal>
