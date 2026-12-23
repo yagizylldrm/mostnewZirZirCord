@@ -1,13 +1,14 @@
 import { createStore } from 'zustand/vanilla';
 import type { KeyValueStorage } from './platform';
 
-export const SOUND_EVENTS = ['join', 'leave', 'connect', 'disconnect', 'message', 'mention', 'mute', 'unmute', 'deafen', 'undeafen'] as const;
+export const SOUND_EVENTS = ['join', 'leave', 'botJoin', 'botLeave', 'connect', 'disconnect', 'message', 'mention', 'mute', 'unmute', 'deafen', 'undeafen'] as const;
 export type SoundEvent = (typeof SOUND_EVENTS)[number];
 
 /** User-facing groups, each with its own on/off switch in settings. */
 export const SOUND_GROUPS = {
   join: { label: 'Someone joins your voice channel', events: ['join'], preview: 'join' },
   leave: { label: 'Someone leaves your voice channel', events: ['leave'], preview: 'leave' },
+  bots: { label: 'A bot joins / leaves your voice channel', events: ['botJoin', 'botLeave'], preview: 'botJoin' },
   self: { label: 'You connect / disconnect', events: ['connect', 'disconnect'], preview: 'connect' },
   message: { label: 'New messages', events: ['message'], preview: 'message' },
   mention: { label: 'Pings (@mentions)', events: ['mention'], preview: 'mention' },
@@ -25,7 +26,7 @@ export interface SoundPrefs {
 const DEFAULTS: SoundPrefs = {
   enabled: true,
   volume: 0.6,
-  groups: { join: true, leave: true, self: true, message: true, mention: true, toggles: true },
+  groups: { join: true, leave: true, bots: true, self: true, message: true, mention: true, toggles: true },
 };
 const K_SOUNDS = 'zz.soundPrefs';
 

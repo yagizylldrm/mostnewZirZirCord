@@ -1,4 +1,4 @@
-import { type Combo, PROFILE_IMAGE_MAX_BYTES, SHORTCUTS, SHORTCUT_IDS, STATUSES, type ShortcutId, type UserStatus, comboFromEvent, defaultBindings, findConflict, formatCombo, nameProblem } from '@zirzircord/shared';
+import { type Combo, GLOBAL_SHORTCUT_IDS, PROFILE_IMAGE_MAX_BYTES, SHORTCUTS, SHORTCUT_IDS, STATUSES, type ShortcutId, type UserStatus, comboFromEvent, defaultBindings, findConflict, formatCombo, nameProblem } from '@zirzircord/shared';
 import { Copy } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { SOUND_GROUPS, type SoundGroup } from '@zirzircord/client-core';
@@ -11,7 +11,7 @@ import { Avatar, Banner, Button, Field, Modal, Toggle, ToggleRow, cx, inputCls }
 import { sounds } from '../lib/sounds';
 import { copyText } from '../lib/format';
 import { desktop } from '../lib/desktop';
-import { call, closeModal, openModal, ui, useApp, useCall, useUi, zz } from '../lib/zz';
+import { call, closeModal, isMac, openModal, ui, useApp, useCall, useUi, zz } from '../lib/zz';
 
 type Tab = 'profile' | 'account' | 'voice' | 'keybinds' | 'sounds' | 'bots' | 'updates';
 
@@ -422,11 +422,11 @@ function VoiceSettings() {
 /** Keys that type a character (they're kept out of the message box while talking). */
 const TYPING_KEY = /^(Key[A-Z]|Digit\d|Numpad\d|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Space|IntlBackslash)$/;
 
-const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
-
 function KeybindSettings() {
   const bindings = useUi((u) => u.shortcuts);
+  const refused = useUi((u) => u.refusedShortcuts);
   const [editing, setEditing] = useState<ShortcutId | null>(null);
+  const hasGlobal = !!desktop?.setGlobalShortcuts;
   const [hint, setHint] = useState('');
 
   const save = (next: typeof bindings) => {
@@ -438,6 +438,7 @@ function KeybindSettings() {
 
   useEffect(() => {
     if (!editing) return;
+    ui.setState({ recordingShortcut: true }); // otherwise a global shortcut swallows the keys
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation(); // Esc cancels here instead of closing the whole dialog
@@ -451,16 +452,30 @@ function KeybindSettings() {
       setHint('');
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      ui.setState({ recordingShortcut: false });
+    };
   }, [editing, bindings]);
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">These work anywhere in the app, even while you type. Push-to-talk is set under Voice &amp; video.</p>
+      <p className="text-sm text-muted">These work anywhere in the app, even while you type.{' '}
+        {hasGlobal
+          ? 'The ones marked “global” also work while another app is in front, as long as you’re in a call.'
+          : 'They only work while ZirZirCord is in front.'}{' '}
+        Shift+Esc marks the whole server as read. Push-to-talk is set under Voice &amp; video.
+      </p>
       <div className="divide-y divide-line">
         {SHORTCUT_IDS.map((id) => (
           <div key={id} className="flex items-center justify-between gap-3 py-2.5">
-            <span className="text-sm">{SHORTCUTS[id].label}</span>
+            <span className="text-sm">
+              {SHORTCUTS[id].label}
+              {hasGlobal && GLOBAL_SHORTCUT_IDS.includes(id) && <span className="ml-2 rounded bg-brand/15 px-1.5 text-[10px] font-bold text-brand">global</span>}
+              {refused.includes(id) && bindings[id] && (
+                <span className="block text-xs text-warn">Your system refused this as a global shortcut. It works while ZirZirCord is in front.</span>
+              )}
+            </span>
             <div className="flex items-center gap-2">
               <Button variant="secondary" className="min-w-28 font-mono text-xs" onClick={() => (setEditing(editing === id ? null : id), setHint(''))}>
                 {editing === id ? 'Press keys…' : bindings[id] ? formatCombo(bindings[id]!, isMac) : 'Not set'}
@@ -475,7 +490,7 @@ function KeybindSettings() {
         ))}
       </div>
       {hint && <p className="text-xs text-warn">{hint}</p>}
-      <Button variant="ghost" className="px-3 py-1.5 text-xs" onClick={() => (save(defaultBindings()), setEditing(null), setHint(''))}>
+      <Button variant="ghost" className="px-3 py-1.5 text-xs" onClick={() => (save(defaultBindings(isMac)), setEditing(null), setHint(''))}>
         Reset to defaults
       </Button>
     </div>

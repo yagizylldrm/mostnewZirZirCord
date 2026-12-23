@@ -25,7 +25,7 @@ export const sounds = new SoundManager(webStorage, player, () => zz.state.me?.st
 setSoundHook((e) => sounds.play(e));
 
 // Preload so the first sound isn't delayed.
-for (const e of ['join', 'leave', 'connect', 'message', 'mention'] as SoundEvent[]) {
+for (const e of ['join', 'leave', 'botJoin', 'botLeave', 'connect', 'message', 'mention'] as SoundEvent[]) {
   const a = new Audio(`./sounds/${e}.wav`);
   a.preload = 'auto';
   cache.set(e, a);

@@ -1,5 +1,5 @@
 import { type AppState, CallManager, type CallState, type SoundEvent, ZirZirClient, linkVoiceState, webStorage } from '@zirzircord/client-core';
-import { type Bindings, DEV_API_URL, PRODUCTION_API_URL, parseBindings } from '@zirzircord/shared';
+import { type Bindings, type ShortcutId, DEV_API_URL, PRODUCTION_API_URL, parseBindings } from '@zirzircord/shared';
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { createStore } from 'zustand/vanilla';
@@ -67,6 +67,8 @@ export type Modal =
   | { type: 'notifications'; sessionId: string }
   | { type: 'logout' }
   | { type: 'deleteAccount' }
+  | { type: 'quickSwitcher' }
+  | { type: 'shortcuts' }
   | null;
 
 export interface UiState {
@@ -82,9 +84,16 @@ export interface UiState {
   globalPtt: 'off' | 'ok' | 'failed';
   /** In-app keyboard shortcuts (see @zirzircord/shared shortcuts). */
   shortcuts: Bindings;
+  /** Shortcuts currently registered system-wide (desktop, during a call), and those the system refused. */
+  globalShortcuts: ShortcutId[];
+  refusedShortcuts: ShortcutId[];
+  /** A new combo is being captured in settings: global shortcuts are released meanwhile. */
+  recordingShortcut: boolean;
   /** Screen share shown in the floating mini player (stays visible over chat). */
   miniScreen: { sessionId: string; identity: string } | null;
 }
+
+export const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
 export const ui = createStore<UiState>(() => ({
   modal: null,
@@ -106,11 +115,14 @@ export const ui = createStore<UiState>(() => ({
   globalPtt: 'off',
   shortcuts: (() => {
     try {
-      return parseBindings(localStorage.getItem('zz.shortcuts'));
+      return parseBindings(localStorage.getItem('zz.shortcuts'), isMac);
     } catch {
-      return parseBindings(null);
+      return parseBindings(null, isMac);
     }
   })(),
+  globalShortcuts: [],
+  refusedShortcuts: [],
+  recordingShortcut: false,
   pttKey: (() => {
     try {
       return localStorage.getItem('zz.pttKey') ?? 'Backquote';

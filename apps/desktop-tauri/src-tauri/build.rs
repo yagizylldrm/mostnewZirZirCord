@@ -4,6 +4,7 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "set_badge",
         "set_ptt_key",
+        "set_global_shortcuts",
         "app_info",
         "set_auto_update",
         "check_update",

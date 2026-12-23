@@ -12,6 +12,7 @@
     "deep-link:default",
     "allow-set-badge",
     "allow-set-ptt-key",
+    "allow-set-global-shortcuts",
     "allow-app-info",
     "allow-set-auto-update",
     "allow-check-update",

@@ -2,8 +2,9 @@ import { NOTIFY_LEVELS, NOTIFY_LEVEL_INFO, type NotifyLevel, canCreateChannel, c
 import { isChannelMuted, isSessionMuted, memberName, myActor, memberColor } from '@zirzircord/client-core';
 import { Bell, BellOff, Check, ChevronDown, Copy, Hash, LogOut, MonitorUp, Pencil, Plus, Settings, Tag, Volume2, Crown } from 'lucide-react';
 import { useState } from 'react';
+import { openChannel } from '../lib/actions';
 import { copyText } from '../lib/format';
-import { call, openModal, ui, useApp, useCall, zz } from '../lib/zz';
+import { openModal, ui, useApp, useCall, zz } from '../lib/zz';
 import { VoiceStatusIcons } from './VoiceStatus';
 import { UserPanel } from './UserPanel';
 import { Avatar, cx } from './ui';
@@ -46,15 +47,6 @@ export function ChannelSidebar() {
   const text = channels.filter((c) => c.type === 'TEXT');
   const voice = channels.filter((c) => c.type === 'VOICE');
   const hostName = presence.hostId ? memberName(view, presence.hostId) : '—';
-
-  const openText = (id: string) => {
-    zz.setActiveChannel(session.id, id);
-    ui.setState((u) => ({ callView: { ...u.callView, [session.id]: false }, drawerOpen: false }));
-  };
-  const openVoice = async (id: string) => {
-    ui.setState((u) => ({ callView: { ...u.callView, [session.id]: true }, drawerOpen: false }));
-    if (callChannel !== id) await call.join(session.id, id);
-  };
 
   return (
     <aside className="flex h-full w-60 flex-col bg-side">
@@ -126,7 +118,7 @@ export function ChannelSidebar() {
             icon={<Hash size={18} />}
             name={c.name}
             active={activeChannel === c.id && !ui.getState().callView[session.id]}
-            onClick={() => openText(c.id)}
+            onClick={() => openChannel(c)}
             onEdit={canManageChannel(meActor, me.id, c.createdById) || can(meActor, 'session.manageWebhooks') ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
             unread={unread[c.id]}
             muted={mutedChannels.split(',').includes(c.id)}
@@ -145,7 +137,7 @@ export function ChannelSidebar() {
                 icon={<Volume2 size={18} />}
                 name={c.name}
                 active={callChannel === c.id}
-                onClick={() => openVoice(c.id)}
+                onClick={() => openChannel(c)}
                 suffix={c.userLimit ? `${occupants.length}/${c.userLimit}` : undefined}
                 onEdit={canManageChannel(meActor, me.id, c.createdById) ? () => openModal({ type: 'editChannel', channelId: c.id }) : undefined}
               />

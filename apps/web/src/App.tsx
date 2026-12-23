@@ -5,7 +5,8 @@ import { ScreenPicker } from './components/ScreenPicker';
 import { Shell } from './components/Shell';
 import { Logo, Toasts } from './components/ui';
 import { desktop } from './lib/desktop';
-import { matchShortcut, normalizeSessionCode } from '@zirzircord/shared';
+import { GLOBAL_SHORTCUT_IDS, type ShortcutId, matchShortcut, normalizeSessionCode } from '@zirzircord/shared';
+import { markSessionRead, runShortcut } from './lib/actions';
 import { call, openModal, ui, useApp } from './lib/zz';
 
 /**
@@ -63,19 +64,56 @@ function usePushToTalk() {
   }, []);
 }
 
-/** App shortcuts (mic, deafen, camera, member list). Modifier combos only, so they also work while typing. */
+/**
+ * App shortcuts. Modifier combos only, so they also work while typing. The desktop app also
+ * registers the call controls system-wide while you're in a call.
+ */
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      // Shift+Esc (fixed): mark every channel of this server as read.
+      if (e.code === 'Escape' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !ui.getState().modal) return markSessionRead();
       const id = matchShortcut(ui.getState().shortcuts, e);
       if (!id) return;
       e.preventDefault();
-      if (id === 'toggleMembers') ui.setState((u) => ({ membersOpen: !u.membersOpen }));
-      else if (call.state.status !== 'idle') void (id === 'toggleMic' ? call.toggleMic() : id === 'toggleDeafen' ? call.toggleDeafen() : call.toggleCamera());
+      if (!ui.getState().globalShortcuts.includes(id)) runShortcut(id); // a global one reports itself
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const offDesktop = desktop?.onShortcut?.((id) => runShortcut(id as ShortcutId));
+
+    let registered = '[]';
+    const sync = () => {
+      const { shortcuts, recordingShortcut } = ui.getState();
+      const want =
+        call.state.status === 'idle' || recordingShortcut
+          ? []
+          : GLOBAL_SHORTCUT_IDS.flatMap((id) => (shortcuts[id] ? [{ ...shortcuts[id]!, id }] : []));
+      const key = JSON.stringify(want);
+      if (key === registered || !desktop?.setGlobalShortcuts) return;
+      registered = key;
+      desktop
+        .setGlobalShortcuts(want)
+        .then((refused) => {
+          if (registered !== key) return;
+          ui.setState({
+            globalShortcuts: want.map((w) => w.id).filter((id) => !refused.includes(id)),
+            // Keep the last warning while nothing is registered, so settings can still show it.
+            ...(want.length && { refusedShortcuts: refused as ShortcutId[] }),
+          });
+        })
+        .catch(() => ui.setState({ globalShortcuts: [] }));
+    };
+    sync();
+    const unsubCall = call.store.subscribe((s, prev) => (s.status === 'idle') !== (prev.status === 'idle') && sync());
+    const unsubUi = ui.subscribe((s, prev) => (s.shortcuts !== prev.shortcuts || s.recordingShortcut !== prev.recordingShortcut) && sync());
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      offDesktop?.();
+      unsubCall();
+      unsubUi();
+      if (registered !== '[]') void desktop?.setGlobalShortcuts?.([]);
+    };
   }, []);
 }
 
