@@ -1,5 +1,7 @@
 /** Bridge exposed by the desktop shell (undefined in the browser). Electron injects
  *  `window.zirzirDesktop` from its preload; the Tauri shell is adapted below. */
+import type { Combo } from '@zirzircord/shared';
+
 export interface ScreenSource {
   id: string;
   name: string;
@@ -29,6 +31,9 @@ export interface DesktopBridge {
   /** Registers the global push-to-talk key (null releases it). Tauri resolves false when the system refuses it. */
   setPttKey(code: string | null): Promise<boolean> | void;
   onPtt(cb: (pressed: boolean) => void): () => void;
+  /** Replaces the system-wide shortcuts; resolves the ids the system refused (Tauri only). */
+  setGlobalShortcuts?(shortcuts: (Combo & { id: string })[]): Promise<string[]>;
+  onShortcut?(cb: (id: string) => void): () => void;
   onDeepLink(cb: (code: string) => void): () => void;
   setBadge(count: number): void;
   /** App updates (Tauri). */
@@ -74,6 +79,8 @@ function createTauriBridge(t: TauriGlobal): DesktopBridge {
     chooseScreenSource: () => {},
     setPttKey: (code) => t.core.invoke('set_ptt_key', { code }).then((ok) => ok !== false),
     onPtt: (cb) => on<boolean>('ptt', cb),
+    setGlobalShortcuts: (shortcuts) => t.core.invoke('set_global_shortcuts', { shortcuts }) as Promise<string[]>,
+    onShortcut: (cb) => on<string>('shortcut', cb),
     onDeepLink: (cb) => on<string>('deep-link', cb),
     setBadge: (count) => call('set_badge', { count: Math.max(0, Math.floor(count)) }),
     updates: {

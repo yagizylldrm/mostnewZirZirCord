@@ -223,6 +223,7 @@ During a call the Android app runs a foreground service (an "In a call" notifica
 ### Push-to-talk
 
 - **Website:** works anywhere in the page, also while typing (a key that types a character is kept out of the text during a push-to-talk call). Browsers can't hear keys pressed in other apps, so use a desktop app for that.
+- **Keyboard shortcuts:** Alt+M mute, Alt+H deafen, Alt+C camera, Alt+X leave the call, Alt+↑/↓ previous/next channel (with Shift: unread), Ctrl/Cmd+K find a channel or server, Alt+U member list, Ctrl/Cmd+/ the full list, Shift+Esc mark the server as read. All but Shift+Esc can be changed under **User settings → Keybinds**. In the Tauri app, mute, deafen, camera and leave also work system-wide while you're in a call.
 - **Desktop apps:** the key is registered system-wide only while you're in a push-to-talk call. Linux Wayland doesn't allow global shortcuts; settings say so when the system refuses the key. The Electron build on macOS needs Accessibility and Input Monitoring permission (restart after allowing).
 - **Mobile:** hold-to-talk is on the call screen and in the call bubble.
 

@@ -1,6 +1,17 @@
 /** In-app keyboard shortcuts: ids, defaults and the pure helpers for matching and editing key combos. */
 
-export type ShortcutId = 'toggleMic' | 'toggleDeafen' | 'toggleCamera' | 'toggleMembers';
+export type ShortcutId =
+  | 'toggleMic'
+  | 'toggleDeafen'
+  | 'toggleCamera'
+  | 'leaveCall'
+  | 'prevChannel'
+  | 'nextChannel'
+  | 'prevUnread'
+  | 'nextUnread'
+  | 'quickSwitcher'
+  | 'toggleMembers'
+  | 'shortcutsHelp';
 
 /** A key (KeyboardEvent.code, so it ignores layout and Option/Alt characters) plus modifiers. */
 export interface Combo {
@@ -13,17 +24,33 @@ export interface Combo {
 
 export type Bindings = Record<ShortcutId, Combo | null>;
 
-export const SHORTCUTS: Record<ShortcutId, { label: string; default: Combo }> = {
+/** `command` marks a default that uses Cmd on a Mac instead of Ctrl. */
+export const SHORTCUTS: Record<ShortcutId, { label: string; default: Combo; command?: boolean }> = {
   toggleMic: { label: 'Mute / unmute microphone', default: { code: 'KeyM', alt: true } },
   toggleDeafen: { label: 'Deafen / undeafen', default: { code: 'KeyH', alt: true } },
   toggleCamera: { label: 'Camera on / off', default: { code: 'KeyC', alt: true } },
+  leaveCall: { label: 'Leave the call', default: { code: 'KeyX', alt: true } },
+  prevChannel: { label: 'Previous channel', default: { code: 'ArrowUp', alt: true } },
+  nextChannel: { label: 'Next channel', default: { code: 'ArrowDown', alt: true } },
+  prevUnread: { label: 'Previous unread channel', default: { code: 'ArrowUp', alt: true, shift: true } },
+  nextUnread: { label: 'Next unread channel', default: { code: 'ArrowDown', alt: true, shift: true } },
+  quickSwitcher: { label: 'Find a channel or server', default: { code: 'KeyK', ctrl: true }, command: true },
   toggleMembers: { label: 'Show / hide member list', default: { code: 'KeyU', alt: true } },
+  shortcutsHelp: { label: 'Show keyboard shortcuts', default: { code: 'Slash', ctrl: true }, command: true },
 };
+
+/** Shortcuts the desktop app also registers system-wide while you're in a call. */
+export const GLOBAL_SHORTCUT_IDS: ShortcutId[] = ['toggleMic', 'toggleDeafen', 'toggleCamera', 'leaveCall'];
 
 export const SHORTCUT_IDS = Object.keys(SHORTCUTS) as ShortcutId[];
 
-export const defaultBindings = (): Bindings =>
-  Object.fromEntries(SHORTCUT_IDS.map((id) => [id, { ...SHORTCUTS[id].default }])) as Bindings;
+export const defaultBindings = (mac = false): Bindings =>
+  Object.fromEntries(
+    SHORTCUT_IDS.map((id) => {
+      const { default: d, command } = SHORTCUTS[id];
+      return [id, command && mac ? { code: d.code, meta: true } : { ...d }];
+    }),
+  ) as Bindings;
 
 /** The bits of a KeyboardEvent we read (this package has no DOM types). */
 export interface KeyEventLike {
@@ -78,8 +105,8 @@ export function formatCombo(c: Combo, mac = false): string {
 }
 
 /** Reads stored bindings, falling back to the defaults for anything missing or malformed. */
-export function parseBindings(raw: string | null | undefined): Bindings {
-  const out = defaultBindings();
+export function parseBindings(raw: string | null | undefined, mac = false): Bindings {
+  const out = defaultBindings(mac);
   if (!raw) return out;
   let data: unknown;
   try {
@@ -96,6 +123,11 @@ export function parseBindings(raw: string | null | undefined): Bindings {
       const c = v as Combo;
       out[id] = { code: c.code, ...(c.ctrl && { ctrl: true }), ...(c.alt && { alt: true }), ...(c.shift && { shift: true }), ...(c.meta && { meta: true }) };
     }
+  }
+  // A shortcut added after the user saved theirs must not take over a combo they already use.
+  for (const id of SHORTCUT_IDS) {
+    const combo = out[id];
+    if (!(id in data) && combo && SHORTCUT_IDS.some((other) => other in data && sameCombo(out[other], combo))) out[id] = null;
   }
   return out;
 }

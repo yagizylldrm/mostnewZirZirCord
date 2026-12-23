@@ -2,6 +2,8 @@ import { closeModal, useUi } from '../lib/zz';
 import { DeleteAccountModal, LogoutModal } from './AccountModals';
 import { ChannelModal } from './ChannelModal';
 import { NotificationSettingsModal } from './NotificationSettingsModal';
+import { QuickSwitcher } from './QuickSwitcher';
+import { ShortcutsModal } from './ShortcutsModal';
 import { CreateSessionModal, JoinSessionModal, NicknameModal } from './SessionModals';
 import { SessionSettingsModal } from './SessionSettingsModal';
 import { UserSettingsModal } from './UserSettingsModal';
@@ -30,6 +32,10 @@ export function Modals() {
       return <LogoutModal />;
     case 'deleteAccount':
       return <DeleteAccountModal />;
+    case 'quickSwitcher':
+      return <QuickSwitcher />;
+    case 'shortcuts':
+      return <ShortcutsModal />;
     default:
       closeModal();
       return null;

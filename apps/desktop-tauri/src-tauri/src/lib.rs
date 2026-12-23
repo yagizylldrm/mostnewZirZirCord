@@ -12,7 +12,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const MAIN: &str = "main";
 const SCHEME: &str = "zirzircord";
@@ -30,6 +30,39 @@ fn in_flatpak() -> bool {
 /// The currently registered push-to-talk key (so we can unregister it on change).
 #[derive(Default)]
 struct Ptt(Mutex<Option<Shortcut>>);
+
+/// System-wide app shortcuts (mute, deafen…) with the id the web UI knows each one by.
+#[derive(Default)]
+struct Shortcuts(Mutex<Vec<(Shortcut, String)>>);
+
+#[derive(serde::Deserialize)]
+struct Combo {
+    id: String,
+    code: String,
+    #[serde(default)]
+    ctrl: bool,
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    meta: bool,
+}
+
+impl Combo {
+    fn shortcut(&self) -> Option<Shortcut> {
+        let mut mods = Modifiers::empty();
+        mods.set(Modifiers::CONTROL, self.ctrl);
+        mods.set(Modifiers::ALT, self.alt);
+        mods.set(Modifiers::SHIFT, self.shift);
+        mods.set(Modifiers::SUPER, self.meta);
+        // A bare key would be taken from every other app.
+        if !(self.ctrl || self.alt || self.meta) {
+            return None;
+        }
+        Some(Shortcut::new(Some(mods), Code::from_str(&self.code).ok()?))
+    }
+}
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
@@ -100,6 +133,31 @@ fn set_ptt_key(
     } else {
         Ok(false)
     }
+}
+
+/// Replaces the global app shortcuts (an empty list releases them) and returns the ids the
+/// system refused. Like push-to-talk, the web UI only asks for them during a call.
+#[tauri::command]
+fn set_global_shortcuts(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: tauri::State<Shortcuts>,
+    shortcuts: Vec<Combo>,
+) -> Result<Vec<String>, String> {
+    only_main(&window)?;
+    let gs = app.global_shortcut();
+    let mut held = state.0.lock().map_err(|e| e.to_string())?;
+    for (old, _) in held.drain(..) {
+        let _ = gs.unregister(old);
+    }
+    let mut refused = Vec::new();
+    for combo in shortcuts {
+        match combo.shortcut() {
+            Some(s) if gs.register(s).is_ok() => held.push((s, combo.id)),
+            _ => refused.push(combo.id),
+        }
+    }
+    Ok(refused)
 }
 
 fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
@@ -176,18 +234,32 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     let pressed = event.state() == ShortcutState::Pressed;
-                    let _ = app.emit_to(MAIN, "ptt", pressed);
+                    // try_lock: never block the event thread while a command is (un)registering.
+                    let id = app.state::<Shortcuts>().0.try_lock().ok().and_then(|held| {
+                        held.iter().find(|(s, _)| s == shortcut).map(|(_, id)| id.clone())
+                    });
+                    match id {
+                        Some(id) if pressed => {
+                            let _ = app.emit_to(MAIN, "shortcut", id);
+                        }
+                        Some(_) => {}
+                        None => {
+                            let _ = app.emit_to(MAIN, "ptt", pressed);
+                        }
+                    }
                 })
                 .build(),
         )
         .manage(Ptt::default())
+        .manage(Shortcuts::default())
         .manage(updates::Updates::default())
         // Every command also needs its name in build.rs and an allow- permission in the capability.
         .invoke_handler(tauri::generate_handler![
             set_badge,
             set_ptt_key,
+            set_global_shortcuts,
             updates::app_info,
             updates::set_auto_update,
             updates::check_update,
