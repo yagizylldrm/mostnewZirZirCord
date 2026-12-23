@@ -26,6 +26,18 @@ function note(buf, start, freq, dur, gain = 0.5, { decay = 6, glide = 0, harmoni
   }
 }
 
+/** A robot beep: odd harmonics (square-ish), flat level, no bell tail — so a bot never sounds like a person. */
+function beep(buf, start, freq, dur) {
+  const s0 = Math.floor(start * RATE);
+  const n = Math.floor(dur * RATE);
+  for (let i = 0; i < n && s0 + i < buf.length; i++) {
+    const t = i / RATE;
+    const env = Math.min(1, t / 0.003, (dur - t) / 0.008);
+    const w = 2 * Math.PI * freq * t;
+    buf[s0 + i] += 0.3 * env * (Math.sin(w) + Math.sin(3 * w) / 3 + Math.sin(5 * w) / 5);
+  }
+}
+
 function render(length, build) {
   const buf = new Float32Array(Math.floor(length * RATE));
   build(buf);
@@ -66,6 +78,9 @@ const SOUNDS = {
   // someone joins / leaves your voice channel
   join: render(0.45, (b) => (note(b, 0, E5, 0.3, 0.5), note(b, 0.09, A5, 0.36, 0.55))),
   leave: render(0.45, (b) => (note(b, 0, A5, 0.3, 0.5), note(b, 0.09, E5, 0.36, 0.5))),
+  // a bot joins / leaves: three quick robot beeps, up or down
+  botJoin: render(0.28, (b) => (beep(b, 0, C5, 0.06), beep(b, 0.08, G5, 0.06), beep(b, 0.16, C6, 0.09))),
+  botLeave: render(0.28, (b) => (beep(b, 0, C6, 0.06), beep(b, 0.08, G5, 0.06), beep(b, 0.16, C5, 0.09))),
   // you connect / disconnect
   connect: render(0.6, (b) => (note(b, 0, C5, 0.3, 0.45), note(b, 0.08, E5, 0.3, 0.45), note(b, 0.16, G5, 0.44, 0.55))),
   disconnect: render(0.6, (b) => (note(b, 0, G5, 0.3, 0.45), note(b, 0.08, E5, 0.3, 0.45), note(b, 0.16, C5, 0.44, 0.5))),

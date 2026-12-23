@@ -16,6 +16,7 @@ import {
 import { createStore } from 'zustand/vanilla';
 import { AUDIO_PRESETS, type AudioPreset, SCREEN_PRESETS, type ScreenPreset } from '@zirzircord/shared';
 import type { ApiClient } from './api';
+import type { SoundEvent } from './sounds';
 
 export interface CallParticipant {
   id: string;
@@ -75,12 +76,21 @@ export interface CallManagerOptions {
   onError?: (message: string) => void;
   onInfo?: (message: string) => void;
   /** UI sound effects (join/leave/connect/disconnect/mute/deafen). */
-  onSound?: (event: 'join' | 'leave' | 'connect' | 'disconnect' | 'mute' | 'unmute' | 'deafen' | 'undeafen') => void;
+  onSound?: (event: Exclude<SoundEvent, 'message' | 'mention'>) => void;
 }
 
 const K_PREFS = 'zz.callPrefs';
 /** Protocol value of TrackSource.MICROPHONE in LiveKit permission grants. */
 const PROTO_MICROPHONE = 2;
+
+/** The server marks a bot in its token's signed metadata. */
+function isBot(p: Participant): boolean {
+  try {
+    return JSON.parse(p.metadata || '{}')?.bot === true;
+  } catch {
+    return false;
+  }
+}
 
 /** Whether the server lets this participant publish a microphone. */
 function micAllowed(p: Participant): boolean {
@@ -358,13 +368,13 @@ export class CallManager {
     const refresh = () => this.refresh();
     const bump = () => this.set({ trackVersion: this.state.trackVersion + 1 });
     room
-      .on(RoomEvent.ParticipantConnected, () => {
-        this.opts.onSound?.('join');
+      .on(RoomEvent.ParticipantConnected, (p) => {
+        this.opts.onSound?.(isBot(p) ? 'botJoin' : 'join');
         refresh();
       })
       .on(RoomEvent.ParticipantDisconnected, (p) => {
         this.detachAudio(p.identity);
-        this.opts.onSound?.('leave');
+        this.opts.onSound?.(isBot(p) ? 'botLeave' : 'leave');
         refresh();
       })
       .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {

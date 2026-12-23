@@ -5,6 +5,8 @@ import { storage } from './storage';
 const FILES: Record<SoundEvent, number> = {
   join: require('../assets/sounds/join.wav'),
   leave: require('../assets/sounds/leave.wav'),
+  botJoin: require('../assets/sounds/botJoin.wav'),
+  botLeave: require('../assets/sounds/botLeave.wav'),
   connect: require('../assets/sounds/connect.wav'),
   disconnect: require('../assets/sounds/disconnect.wav'),
   message: require('../assets/sounds/message.wav'),
